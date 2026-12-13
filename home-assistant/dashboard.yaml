@@ -56,6 +56,9 @@ views:
           action: perform-action
           perform_action: script.screen_hub_stop
           data: {}
+    - type: todo-list
+      entity: todo.morning_duties
+      title: Morning duties (TVs, weekdays 7:15–8:15)
     - type: markdown
       content: 'Voice: **put** … / **announce** … / **draw a picture of** … *on the TV*
 

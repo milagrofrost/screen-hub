@@ -75,11 +75,18 @@ def still_to_video(image, seconds):
     canvas.save(png)
     ffmpeg("-loop", "1", "-framerate", "10", "-i", str(png),
            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-           "-t", str(seconds), "-c:v", "libx264", "-preset", "veryfast",
+           "-t", str(min(seconds, 60)), "-c:v", "libx264", "-preset", "veryfast",
            "-tune", "stillimage", "-pix_fmt", "yuv420p", "-c:a", "aac",
            "-shortest", "-movflags", "+faststart", str(out))
     png.unlink()
-    return out
+    if seconds <= 60:
+        return out
+    # Encoding an hour takes minutes; repeating one minute without re-encoding takes seconds.
+    long = new_file(".mp4")
+    ffmpeg("-stream_loop", "-1", "-i", str(out), "-t", str(seconds),
+           "-c", "copy", "-movflags", "+faststart", str(long))
+    out.unlink()
+    return long
 
 
 INLINE = re.compile(

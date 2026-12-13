@@ -51,3 +51,10 @@ and code. Tables, images and emoji are not supported.
   such gate. OpenAI use is capped per hour.
 - The hub runs on the Home Assistant image (Python, ffmpeg, Pillow), pinned by digest.
 - If OpenAI retires a model, change `IMAGE_MODEL` in `screenhub.yaml`.
+
+## Morning duties
+
+Weekdays at 7:15 both TVs show the Home Assistant to-do list **Morning duties** for an hour, and at
+8:15 any TV still showing it is sent home. Edit the list in Home Assistant; an empty list shows
+nothing. To rebuild it, add the **Local To-do** integration with a list of that name, then the two
+`Screen Hub morning duties` automations. Turn the first one off for holidays.

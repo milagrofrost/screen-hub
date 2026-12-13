@@ -47,3 +47,52 @@
         kind: say
         content: '{{ trigger.slots.message }}'
   - set_conversation_response: Announcing it
+- id: screen_hub_morning_duties
+  alias: Screen Hub morning duties
+  description: Weekdays 7:15, show the "Morning duties" to-do list on both TVs for an hour.
+  triggers:
+  - trigger: time
+    at: 07:15:00
+  conditions:
+  - condition: time
+    weekday: [mon, tue, wed, thu, fri]
+  actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.morning_duties
+    response_variable: duties
+  - condition: template
+    value_template: "{{ duties['todo.morning_duties']['items'] | count > 0 }}"
+  - action: rest_command.screen_hub_show
+    data:
+      tv: all
+      kind: text
+      seconds: 3600
+      content: |
+        # Morning duties
+        {% for item in duties['todo.morning_duties']['items'] %}- {{ item.summary }}
+        {% endfor %}
+  mode: single
+- id: screen_hub_morning_duties_end
+  alias: Screen Hub morning duties end
+  description: Weekdays 8:15, send a TV home if it is still showing Screen Hub.
+  triggers:
+  - trigger: time
+    at: 08:15:00
+  conditions:
+  - condition: time
+    weekday: [mon, tue, wed, thu, fri]
+  actions:
+  - repeat:
+      for_each:
+      - {tv: tcl65, player: media_player.65_tcl_roku_tv}
+      - {tv: tcl55, player: media_player.tcl55}
+      sequence:
+      - if:
+        - condition: template
+          value_template: "{{ state_attr(repeat.item.player, 'app_id') | string == '782875' }}"
+        then:
+        - action: rest_command.screen_hub_stop
+          data:
+            tv: "{{ repeat.item.tv }}"
+  mode: single
