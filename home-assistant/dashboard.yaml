@@ -1,57 +1,67 @@
 views:
 - title: Screen Hub
   cards:
-  - type: entities
-    entities:
-    - input_select.screen_hub_tv
-    - input_text.screen_hub_content
-  - type: horizontal-stack
+  - type: vertical-stack
     cards:
-    - type: button
-      name: Show text
-      icon: mdi:format-text
-      tap_action:
-        action: perform-action
-        perform_action: script.screen_hub_show
-        data:
-          kind: text
-    - type: button
-      name: Say it
-      icon: mdi:bullhorn
-      tap_action:
-        action: perform-action
-        perform_action: script.screen_hub_show
-        data:
-          kind: say
-    - type: button
-      name: Picture link
-      icon: mdi:image
-      tap_action:
-        action: perform-action
-        perform_action: script.screen_hub_show
-        data:
-          kind: image
-    - type: button
-      name: Video link
-      icon: mdi:video
-      tap_action:
-        action: perform-action
-        perform_action: script.screen_hub_show
-        data:
-          kind: video
-    - type: button
-      name: AI picture
-      icon: mdi:creation
-      tap_action:
-        action: perform-action
-        perform_action: script.screen_hub_picture
-        data: {}
-    - type: button
-      name: Stop
-      icon: mdi:stop
-      tap_action:
-        action: perform-action
-        perform_action: script.screen_hub_stop
-        data: {}
-  - type: markdown
-    content: '[Send a file from this device](http://10.10.100.35:8080)'
+    - type: entities
+      entities:
+      - input_select.screen_hub_tv
+      - input_text.screen_hub_content
+      title: Quick send
+    - type: horizontal-stack
+      cards:
+      - type: button
+        name: Show text
+        icon: mdi:format-text
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_show
+          data:
+            kind: text
+      - type: button
+        name: Say it
+        icon: mdi:bullhorn
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_show
+          data:
+            kind: say
+      - type: button
+        name: Picture link
+        icon: mdi:image
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_show
+          data:
+            kind: image
+      - type: button
+        name: Video link
+        icon: mdi:video
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_show
+          data:
+            kind: video
+      - type: button
+        name: AI picture
+        icon: mdi:creation
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_picture
+          data: {}
+      - type: button
+        name: Stop
+        icon: mdi:stop
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_stop
+          data: {}
+    - type: markdown
+      content: 'Voice: **put** … / **announce** … / **draw a picture of** … *on the TV*
+
+
+        Away from home the panel stays blank. Use the quick buttons there. [Open the panel on its own](http://10.10.100.35:8080)'
+  - type: iframe
+    url: http://10.10.100.35:8080
+    title: Full controls
+    aspect_ratio: 190%
