@@ -2,6 +2,7 @@ resources:
   - service.yaml
   - deployment.yaml
   - whisper.yaml
+  - external.yaml
 configMapGenerator:
   - name: screenhub-app
     namespace: screenhub

@@ -46,6 +46,8 @@ and code. Tables, images and emoji are not supported.
 
 - Spoken messages turn a quieter or muted TV up to `ANNOUNCE_VOLUME` (35; 0 turns this off),
   then put it back.
-- There is no login. Keep it on the home network. OpenAI use is capped per hour.
+- The hub has no login of its own. `external.yaml` publishes it through a Cloudflare tunnel, so it
+  must sit behind Cloudflare Access. Delete that file from `kustomization.yaml` if you have no
+  such gate. OpenAI use is capped per hour.
 - The hub runs on the Home Assistant image (Python, ffmpeg, Pillow), pinned by digest.
 - If OpenAI retires a model, change `IMAGE_MODEL` in `deployment.yaml`.

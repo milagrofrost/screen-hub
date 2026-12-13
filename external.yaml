@@ -1,0 +1,77 @@
+# https://screenhub.frostbit.in, the same way as the other apps in the homelab guide.
+# Cloudflare Access (the *.frostbit.in application) is the only sign-in: the hub has none.
+apiVersion: v1
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
+metadata:
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels:
+    app: screenhub
+  name: cloudflare-api-token-secret
+  namespace: screenhub
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: screenhub
+  name: gateway
+  namespace: screenhub
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: screenhub.frostbit.in
+  listeners:
+    - allowedRoutes:
+        namespaces:
+          from: Same
+      name: http
+      port: 80
+      protocol: HTTP
+    - hostname: screenhub.frostbit.in
+      name: https
+      port: 443
+      protocol: HTTPS
+      tls:
+        certificateRefs:
+          - kind: Secret
+            name: secret-tls-screenhub
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: screenhub
+  name: route
+  namespace: screenhub
+spec:
+  parentRefs:
+    - name: gateway
+      namespace: screenhub
+  rules:
+    - backendRefs:
+        - name: screenhub
+          port: 8080
+      timeouts:
+        request: 600s  # AI pictures and large uploads take a while
+---
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: screenhub
+  name: tunnel
+  namespace: screenhub
+subjects:
+  - name: gateway
+    spec:
+      fqdn: screenhub.frostbit.in
+      target: http://cilium-gateway-gateway.screenhub.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
