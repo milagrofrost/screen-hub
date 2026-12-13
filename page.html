@@ -3,55 +3,163 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Screen Hub</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 16px system-ui, sans-serif; max-width: 34rem; margin: 1.5rem auto; padding: 0 1rem; }
-  fieldset { margin: 0 0 1rem; border-radius: 8px; }
-  input, select, textarea, button { font: inherit; padding: .5rem; box-sizing: border-box; }
-  textarea, input[type=url], input[type=file] { width: 100%; margin-bottom: .5rem; }
+  :root { color-scheme: light dark; --bg: #f3f5f9; --card: #fff; --line: #d9dee8;
+          --text: #172033; --dim: #667089; --accent: #2563eb; --bad: #c62f3b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111621; --card: #1a2130; --line: #2e384d; --text: #e8ecf5;
+            --dim: #96a0b8; --accent: #5b8cff; --bad: #ff6b76; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { font: 15px system-ui, sans-serif; background: var(--bg); color: var(--text);
+         max-width: 34rem; margin: 0 auto; padding: .9rem; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+  h1 { font-size: 1.25rem; margin: 0; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { border: 1px solid var(--line); background: var(--card); border-radius: 999px;
+           padding: .45rem .9rem; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: progress; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #stop { color: var(--bad); border-color: var(--bad); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .8rem 0; }
+  .chips[role=tablist] { gap: .3rem; }
+  [aria-pressed=true], [aria-selected=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  main { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: .9rem; }
+  textarea, input[type=url], input[type=number], .drop { width: 100%; background: var(--bg);
+           border: 1px solid var(--line); border-radius: 10px; padding: .65rem; }
+  textarea { resize: vertical; min-height: 8rem; }
+  input[type=number] { width: 5rem; }
+  .drop { display: block; text-align: center; border-style: dashed; padding: 1.6rem .8rem; cursor: pointer; }
+  .drop.over { border-color: var(--accent); }
+  .drop input { display: block; margin: .6rem auto 0; max-width: 100%; }
+  .hint { color: var(--dim); font-size: .85rem; margin: .5rem 0 0; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: .8rem; }
+  #send { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
+          margin-left: auto; padding: .6rem 1.6rem; }
+  #preview { width: 100%; margin-top: .8rem; border-radius: 10px; border: 1px solid var(--line); }
+  #status { min-height: 1.4rem; margin: .7rem .2rem; }
+  #status.bad { color: var(--bad); }
 </style>
-<h1>Screen Hub</h1>
-<p>
-  <label>TV <select id="tv"></select></label>
-  <label>Seconds for pictures and text <input id="seconds" type="number" value="60" min="5" max="3600" size="5"></label>
-  <button id="stop">Stop</button>
-</p>
-<fieldset><legend>Text (markdown works)</legend>
-  <textarea id="text" rows="8" placeholder="# Dinner&#10;- tacos&#10;- **7 pm**"></textarea><button data-kind="text">Show text</button> <button data-kind="say">Say it out loud</button>
-</fieldset>
-<fieldset><legend>AI picture</legend>
-  <textarea id="prompt" rows="2" placeholder="Describe the picture"></textarea><button data-kind="prompt">Draw it</button>
-</fieldset>
-<fieldset><legend>Link to a picture or video</legend>
-  <input id="url" type="url" placeholder="https://...">
-  <button data-kind="image">It's a picture</button> <button data-kind="video">It's a video</button>
-</fieldset>
-<fieldset><legend>File from this device</legend>
-  <input id="file" type="file" accept="image/*,video/*"><button id="upload">Send file</button>
-</fieldset>
+
+<header><h1>Screen Hub</h1><button id="stop">&#9632; Stop TV</button></header>
+<div class="chips" id="tvs" aria-label="TV"></div>
+<div class="chips" role="tablist">
+  <button role="tab" data-tab="text">Text</button>
+  <button role="tab" data-tab="say">Announce</button>
+  <button role="tab" data-tab="prompt">AI picture</button>
+  <button role="tab" data-tab="link">Link</button>
+  <button role="tab" data-tab="file">File</button>
+</div>
+
+<main>
+  <div data-for="text say">
+    <textarea id="text" rows="7" aria-label="Message" placeholder="# Dinner&#10;- tacos&#10;- **7 pm**"></textarea>
+    <p class="hint" data-for="text">Markdown works: # heading, **bold**, - list, &gt; quote.</p>
+    <p class="hint" data-for="say">Read aloud (sent to OpenAI) with the words on screen. A quiet TV is turned up, then back down.</p>
+    <img id="preview" alt="Preview of the TV screen" hidden>
+  </div>
+  <div data-for="prompt">
+    <textarea id="prompt" rows="4" aria-label="Describe the picture" placeholder="A stack of pancakes wearing a tiny chef hat"></textarea>
+    <p class="hint">OpenAI draws it. This takes a little while and costs money.</p>
+  </div>
+  <div data-for="link">
+    <input id="url" type="url" aria-label="Link" placeholder="https://...">
+    <div class="chips" id="linkkind">
+      <button data-kind="video" aria-pressed="true">It's a video</button>
+      <button data-kind="image" aria-pressed="false">It's a picture</button>
+    </div>
+  </div>
+  <div data-for="file">
+    <label class="drop" id="drop">Drop a picture or video here, or choose one
+      <input id="file" type="file" accept="image/*,video/*"></label>
+  </div>
+  <div class="row">
+    <label data-for="text prompt link file">Keep up <input id="seconds" type="number" value="60" min="5" max="3600"> sec</label>
+    <label data-for="say">Repeat <input id="repeat" type="number" value="3" min="1" max="20"> times</label>
+    <button id="preview-button" data-for="text say">Preview</button>
+    <button id="send">Send to TV</button>
+  </div>
+</main>
 <p id="status" role="status"></p>
+
 <script>
 const $ = id => document.getElementById(id);
-async function send(url, options) {
-  $('status').textContent = 'Working...';
-  try {
-    const reply = await (await fetch(url, { method: 'POST', ...options })).json();
-    $('status').textContent = Object.entries(reply).map(([k, v]) => k + ': ' + v).join(', ');
-  } catch (error) { $('status').textContent = 'Failed: ' + error; }
+const all = selector => [...document.querySelectorAll(selector)];
+let tv = localStorage.getItem('tv'), tab = localStorage.getItem('tab') || 'text', linkKind = 'video';
+
+function status(message, bad) {
+  $('status').textContent = message;
+  $('status').className = bad ? 'bad' : '';
+}
+function showTab(name) {
+  tab = name;
+  localStorage.setItem('tab', name);
+  all('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === name));
+  all('[data-for]').forEach(e => e.hidden = !e.dataset.for.split(' ').includes(name));
+  status('');
+}
+function pickTv(name) {
+  tv = name;
+  localStorage.setItem('tv', name);
+  all('#tvs button').forEach(b => b.setAttribute('aria-pressed', b.textContent === name));
 }
 const json = body => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-fetch('/api/tvs').then(r => r.json()).then(names =>
-  [...names, 'all'].forEach(n => $('tv').add(new Option(n, n))));
-document.querySelectorAll('[data-kind]').forEach(button => button.onclick = () => {
-  const kind = button.dataset.kind;
-  send('/api/show', json({ tv: $('tv').value, seconds: +$('seconds').value,
-    [kind]: $({ text: 'text', say: 'text', prompt: 'prompt' }[kind] || 'url').value }));
-});
-$('stop').onclick = () => send('/api/stop', json({ tv: $('tv').value }));
-$('upload').onclick = () => {
-  const file = $('file').files[0];
-  if (!file) return;
-  const query = new URLSearchParams({ tv: $('tv').value, seconds: $('seconds').value,
-    kind: file.type.startsWith('image/') ? 'image' : 'video' });
-  send('/api/upload?' + query, { headers: { 'X-Screen-Hub': '1' }, body: file });
+
+async function send(button, url, options) {
+  button.disabled = true;
+  status('Working...');
+  try {
+    const response = await fetch(url, { method: 'POST', ...options });
+    const reply = await response.json();
+    const bad = !response.ok || Object.values(reply).some(v => !['sent', 'stopped'].includes(v));
+    status(Object.entries(reply).map(([k, v]) => k + ': ' + v).join(', '), bad);
+  } catch (error) { status('Failed: ' + error.message, true); }
+  button.disabled = false;
+}
+
+$('send').onclick = () => {
+  if (tab === 'file') {
+    const file = $('file').files[0];
+    if (!file) return status('Choose a file first', true);
+    const query = new URLSearchParams({ tv, seconds: $('seconds').value,
+      kind: file.type.startsWith('image/') ? 'image' : 'video' });
+    return send($('send'), '/api/upload?' + query, { headers: { 'X-Screen-Hub': '1' }, body: file });
+  }
+  const kind = tab === 'link' ? linkKind : tab;
+  const value = $({ text: 'text', say: 'text', prompt: 'prompt', link: 'url' }[tab]).value.trim();
+  if (!value) return status('Type something first', true);
+  send($('send'), '/api/show', json({ tv, [kind]: value, seconds: +$('seconds').value, repeat: +$('repeat').value }));
 };
+$('stop').onclick = () => send($('stop'), '/api/stop', json({ tv }));
+$('preview-button').onclick = async () => {
+  try {
+    const response = await fetch('/api/preview', { method: 'POST', ...json({ text: $('text').value }) });
+    if (!response.ok) return status((await response.json()).error, true);
+    URL.revokeObjectURL($('preview').src);
+    $('preview').src = URL.createObjectURL(await response.blob());
+    $('preview').hidden = false;
+    status('');
+  } catch (error) { status('Failed: ' + error.message, true); }
+};
+$('text').oninput = () => $('preview').hidden = true;
+all('[data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+all('#linkkind button').forEach(b => b.onclick = () => {
+  linkKind = b.dataset.kind;
+  all('#linkkind button').forEach(o => o.setAttribute('aria-pressed', o === b));
+});
+for (const type of ['dragover', 'dragleave', 'drop']) $('drop').addEventListener(type, event => {
+  event.preventDefault();
+  $('drop').classList.toggle('over', type === 'dragover');
+  if (type === 'drop') $('file').files = event.dataTransfer.files;
+});
+showTab(tab);
+fetch('/api/tvs').then(r => r.json()).then(names => {
+  for (const name of [...names, 'all']) {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.onclick = () => pickTv(name);
+    $('tvs').append(button);
+  }
+  pickTv([...names, 'all'].includes(tv) ? tv : names[0]);
+});
 </script>

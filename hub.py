@@ -517,7 +517,11 @@ class Handler(BaseHTTPRequestHandler):
             if length > 100_000:
                 raise Problem("Request too large")
             body = json.loads(self.rfile.read(length) or b"{}")
-            if url.path == "/api/show":
+            if url.path == "/api/preview":
+                card = io.BytesIO()
+                text_card(str(body.get("text", ""))[:3000]).save(card, "PNG")
+                self.reply(200, card.getvalue(), "image/png")
+            elif url.path == "/api/show":
                 self.reply(200, show(body))
             elif url.path == "/api/stop":
                 results = {}
