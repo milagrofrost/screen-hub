@@ -41,6 +41,8 @@ Part of my [homelab build guide](https://github.com/milagrofrost/proxmox-packer-
 
 ## Notes
 
+- Spoken messages turn a quieter or muted TV up to `ANNOUNCE_VOLUME` (35; 0 turns this off),
+  then put it back.
 - There is no login. Keep it on the home network. OpenAI use is capped per hour.
 - The hub runs on the Home Assistant image (Python, ffmpeg, Pillow), pinned by digest.
 - If OpenAI retires a model, change `IMAGE_MODEL` in `deployment.yaml`.

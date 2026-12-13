@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -32,6 +33,9 @@ SPEECH_MODEL = os.environ.get("SPEECH_MODEL", "gpt-4o-mini-tts")
 SPEECH_VOICE = os.environ.get("SPEECH_VOICE", "alloy")
 SPEECH_PER_HOUR = 60
 recent_speech = []
+ANNOUNCE_VOLUME = int(os.environ.get("ANNOUNCE_VOLUME", "35"))  # 0 leaves volume alone
+volume_lock = threading.Lock()
+boosts = {}  # TV address -> what to put back after an announcement
 
 
 class Problem(Exception):
@@ -179,7 +183,7 @@ def spoken_card(text, repeat):
     mp3.unlink()
     once.unlink()
     png.unlink()
-    return out
+    return out, length * repeat + 3.5
 
 
 def transcode(source, protocols):
@@ -203,6 +207,74 @@ def roku(host, path, post=False):
         return response.read().decode(errors="replace")
 
 
+def read_volume(host):
+    """Return (volume, muted) as the TV reports them."""
+    block = re.search(r"<global>(.*?)</global>", roku(host, "query/audio-device"), re.S)[1]
+    return (int(re.search(r"<volume>(\d+)</volume>", block)[1]),
+            "<muted>true</muted>" in block)
+
+
+def set_volume(host, wanted):
+    """Roku has no 'set volume', so step up or down until it reads right."""
+    for _ in range(120):
+        volume = read_volume(host)[0]
+        if volume == wanted:
+            break
+        roku(host, "keypress/VolumeUp" if volume < wanted else "keypress/VolumeDown",
+             post=True)
+        time.sleep(0.15)
+    return read_volume(host)[0]
+
+
+def raise_volume(host):
+    """Turn a quiet or muted TV up for an announcement. Return a ticket to undo it."""
+    with volume_lock:
+        volume, muted = read_volume(host)
+        entry = boosts.get(host)
+        if entry is None:  # during back-to-back announcements keep the first level
+            entry = {"before": volume, "muted": muted, "ticket": 0}
+        if volume < ANNOUNCE_VOLUME:
+            set_volume(host, ANNOUNCE_VOLUME)
+        if read_volume(host)[1]:
+            roku(host, "keypress/VolumeMute", post=True)
+        entry["set"] = read_volume(host)[0]
+        entry["ticket"] += 1
+        boosts[host] = entry
+        return entry["ticket"]
+
+
+def restore_volume(host, ticket):
+    with volume_lock:
+        entry = boosts.get(host)
+        if entry is None or entry["ticket"] != ticket:
+            return  # a newer announcement will restore it
+        del boosts[host]
+        # If someone used the remote meanwhile, leave their choice alone
+        if read_volume(host)[0] == entry["set"]:
+            set_volume(host, entry["before"])
+            if entry["muted"]:
+                roku(host, "keypress/VolumeMute", post=True)
+
+
+def restore_after(host, ticket, seconds):
+    """Wait for the clip to finish, or be stopped, then restore the volume."""
+    started, end = False, time.time() + seconds + 10
+    while time.time() < end:
+        time.sleep(1)
+        try:
+            playing = 'state="play"' in roku(host, "query/media-player")
+        except OSError:
+            continue
+        if playing and not started:
+            started, end = True, time.time() + seconds
+        elif started and not playing:
+            break
+    try:
+        restore_volume(host, ticket)
+    except Exception as error:
+        print(f"could not restore volume on {host}: {error!r}")
+
+
 def targets(name):
     if name == "all":
         return list(TVS)
@@ -211,7 +283,7 @@ def targets(name):
     return [name]
 
 
-def play(names, url, title):
+def play(names, url, title, announce_seconds=None):
     fmt = "hls" if urlsplit(url).path.endswith(".m3u8") else "mp4"
     query = urlencode({"u": url, "t": "v", "videoFormat": fmt, "videoName": title},
                       quote_via=quote)
@@ -226,7 +298,21 @@ def play(names, url, title):
                 roku(host, "keypress/PowerOn", post=True)
             except OSError:
                 pass
-            roku(host, f"launch/{APP_ID}?{query}", post=True)
+            ticket = None
+            if announce_seconds and ANNOUNCE_VOLUME:
+                try:
+                    ticket = raise_volume(host)
+                except Exception as error:  # still announce at the current volume
+                    print(f"could not raise volume on {host}: {error!r}")
+            try:
+                roku(host, f"launch/{APP_ID}?{query}", post=True)
+            except OSError:
+                if ticket:
+                    restore_volume(host, ticket)
+                raise
+            if ticket:
+                threading.Thread(target=restore_after, daemon=True,
+                                 args=(host, ticket, announce_seconds)).start()
             results[name] = "sent"
         except OSError as error:
             results[name] = f"TV did not answer: {error}"
@@ -241,11 +327,13 @@ def show(body):
     if len(kinds) != 1:
         raise Problem("Send exactly one of: text, image, video, prompt, say")
     kind, value = kinds[0], str(body[kinds[0]])
+    announce = None  # set for spoken messages, which get a volume boost
     if kind == "text":
         url = public(still_to_video(text_card(value[:1000]), seconds))
     elif kind == "say":
         repeat = max(1, min(int(body.get("repeat") or 3), 20))
-        url = public(spoken_card(value[:600], repeat))
+        clip, announce = spoken_card(value[:600], repeat)
+        url = public(clip)
     elif kind == "prompt":
         url = public(still_to_video(generate_image(value[:2000]), seconds))
     elif kind == "image":
@@ -254,7 +342,7 @@ def show(body):
         url = value
     else:
         url = public(transcode(value, "http,https,tcp,tls,crypto"))
-    return play(names, url, body.get("title") or f"Screen Hub {kind}")
+    return play(names, url, body.get("title") or f"Screen Hub {kind}", announce)
 
 
 class Handler(BaseHTTPRequestHandler):
