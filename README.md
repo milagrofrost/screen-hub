@@ -7,6 +7,10 @@ Send video, pictures, text, AI pictures and spoken messages to Roku TVs from Hom
 - `*.yaml`: Kubernetes files (namespace `screenhub`, hub and Whisper pods).
 - `home-assistant/`: the entries added to Home Assistant.
 
+The TV, NFS and service addresses in these files are from my network. Change them to yours.
+
+Part of my [homelab build guide](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom).
+
 ## Rebuild
 
 1. **TVs:** add the Media Assistant channel to each, and keep "Control by mobile apps" enabled.
