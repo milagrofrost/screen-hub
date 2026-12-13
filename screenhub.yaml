@@ -1,0 +1,159 @@
+# https://screenhub.frostbit.in, the same way as the other apps in the homelab guide.
+# Cloudflare Access (the *.frostbit.in application) is the only sign-in: the hub has none.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: screenhub
+---
+
+
+apiVersion: v1
+data:
+  api-token: aGVsbG8NCg==
+kind: Secret
+metadata:
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: default/cloudflare-api-token-secret
+  labels:
+    app: screenhub
+  name: cloudflare-api-token-secret
+  namespace: screenhub
+---
+
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: screenhub
+  namespace: screenhub
+  annotations:
+    # fixed, because Home Assistant and the TVs use this address
+    lbipam.cilium.io/ips: 10.10.100.35
+spec:
+  type: LoadBalancer
+  selector:
+    app: screenhub
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: screenhub
+  namespace: screenhub
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: screenhub
+  template:
+    metadata:
+      labels:
+        app: screenhub
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: hub
+          # Same image as Home Assistant: it already has Python, ffmpeg and Pillow
+          image: docker.io/homeassistant/home-assistant@sha256:c11dd7c74039223c43079d700aa559d6dc61e8e0b38a08d651f91d1bc550cff5
+          command: ["python3", "-u", "/app/hub.py"]
+          env:
+            - name: PUBLIC_URL
+              value: http://10.10.100.35:8080
+            - name: TVS
+              value: tcl65=10.10.101.101,tcl55=10.10.101.173
+            - name: IMAGE_MODEL
+              value: gpt-image-2.6-flare
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: app, mountPath: /app}
+            - {name: cache, mountPath: /media-cache}
+            - {name: openai, mountPath: /secrets/openai, readOnly: true}
+      volumes:
+        - name: app
+          configMap: {name: screenhub-app}
+        - name: cache
+          emptyDir: {sizeLimit: 5Gi}
+        - name: openai
+          secret: {secretName: openai, optional: true}
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  annotations:
+    cert-manager.io/cluster-issuer: cloudflare-issuer
+  labels:
+    app: screenhub
+  name: gateway
+  namespace: screenhub
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      external-dns.alpha.kubernetes.io/hostname: screenhub.frostbit.in
+  listeners:
+    - allowedRoutes:
+        namespaces:
+          from: Same
+      name: http
+      port: 80
+      protocol: HTTP
+    - hostname: screenhub.frostbit.in
+      name: https
+      port: 443
+      protocol: HTTPS
+      tls:
+        certificateRefs:
+          - kind: Secret
+            name: secret-tls-screenhub
+---
+
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app: screenhub
+  name: route
+  namespace: screenhub
+spec:
+  parentRefs:
+    - name: gateway
+      namespace: screenhub
+  rules:
+    - backendRefs:
+        - name: screenhub
+          port: 8080
+      timeouts:
+        request: 600s  # AI pictures and large uploads take a while
+---
+
+
+apiVersion: networking.cfargotunnel.com/v1alpha1
+kind: TunnelBinding
+metadata:
+  labels:
+    app: screenhub
+  name: tunnel
+  namespace: screenhub
+subjects:
+  - name: gateway
+    spec:
+      fqdn: screenhub.frostbit.in
+      target: http://cilium-gateway-gateway.screenhub.svc.cluster.local:80
+tunnelRef:
+  kind: ClusterTunnel
+  name: k8s-cluster-tunnel
