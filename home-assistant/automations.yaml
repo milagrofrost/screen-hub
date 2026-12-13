@@ -96,3 +96,55 @@
           data:
             tv: "{{ repeat.item.tv }}"
   mode: single
+- id: screen_hub_after_school
+  alias: Screen Hub after school duties
+  description: Weekdays 3:30, show the "After school duties" list until 5 on any TV nobody is using.
+  triggers:
+  - trigger: time
+    at: '15:30:00'
+  conditions:
+  - condition: time
+    weekday: [mon, tue, wed, thu, fri]
+  actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.after_school_duties
+    response_variable: duties
+  - condition: template
+    value_template: "{{ duties['todo.after_school_duties']['items'] | count > 0 }}"
+  - action: rest_command.screen_hub_show
+    data:
+      tv: all
+      kind: text
+      seconds: 5400
+      only_if_idle: true
+      content: |
+        # After school duties
+        {% for item in duties['todo.after_school_duties']['items'] %}- {{ item.summary }}
+        {% endfor %}
+  mode: single
+- id: screen_hub_after_school_end
+  alias: Screen Hub after school duties end
+  description: Weekdays 5:00, send a TV home if it is still on the after school card.
+  triggers:
+  - trigger: time
+    at: '17:00:00'
+  conditions:
+  - condition: time
+    weekday: [mon, tue, wed, thu, fri]
+  actions:
+  - repeat:
+      for_each:
+      - {tv: tcl65, player: media_player.65_tcl_roku_tv}
+      - {tv: tcl55, player: media_player.tcl55}
+      sequence:
+      - if:
+        - condition: template
+          value_template: >-
+            {{ state_attr(repeat.item.player, 'app_id') | string == '782875'
+               and state_attr(repeat.item.player, 'media_duration') | int(0) in range(5398, 5403) }}
+        then:
+        - action: rest_command.screen_hub_stop
+          data:
+            tv: "{{ repeat.item.tv }}"
+  mode: single

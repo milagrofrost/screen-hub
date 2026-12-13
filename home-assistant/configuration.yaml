@@ -14,7 +14,7 @@ rest_command:
     url: http://10.10.100.35:8080/api/show
     method: post
     content_type: application/json
-    payload: '{{ {"tv": tv, kind: content, "seconds": seconds} | tojson }}'
+    payload: '{{ {"tv": tv, kind: content, "seconds": seconds, "only_if_idle": only_if_idle | default(false)} | tojson }}'
     timeout: 600
   screen_hub_stop:
     url: http://10.10.100.35:8080/api/stop

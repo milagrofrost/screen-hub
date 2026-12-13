@@ -390,7 +390,28 @@ def targets(name):
     return [name]
 
 
-def play(names, url, title, announce_seconds=None):
+def is_idle(host):
+    """True when nobody is using the TV: off, home screen, screensaver or a finished clip."""
+    if "<power-mode>PowerOn<" not in roku(host, "query/device-info"):
+        return True
+    player = roku(host, "query/media-player")
+    state = re.search(r'<player[^>]*state="(\w+)"', player)
+    state = state[1] if state else "close"
+    position = re.search(r"<position>(\d+)", player)
+    duration = re.search(r"<duration>(\d+)", player)
+    finished = bool(position and duration and int(position[1]) >= int(duration[1]) - 500)
+    if state in ("play", "pause", "buffer", "startup") and not finished:
+        return False
+    active = roku(host, "query/active-app")
+    if "<screensaver" in active:
+        return True
+    app = re.search(r'<app(?: id="([^"]*)")?[ >]', active)
+    if app and app[1] in (None, "562859"):  # the Roku home screen
+        return True
+    return bool(app) and app[1] == str(APP_ID)  # our player, with nothing playing
+
+
+def play(names, url, title, announce_seconds=None, only_if_idle=False):
     fmt = "hls" if urlsplit(url).path.endswith(".m3u8") else "mp4"
     query = urlencode({"u": url, "t": "v", "videoFormat": fmt, "videoName": title},
                       quote_via=quote)
@@ -400,6 +421,9 @@ def play(names, url, title, announce_seconds=None):
         try:
             if f'id="{APP_ID}"' not in roku(host, "query/apps"):
                 results[name] = "Media Assistant is not installed on this TV"
+                continue
+            if only_if_idle and not is_idle(host):
+                results[name] = "skipped: TV is in use"
                 continue
             try:
                 roku(host, "keypress/PowerOn", post=True)
@@ -428,7 +452,7 @@ def play(names, url, title, announce_seconds=None):
 
 def show(body):
     names = targets(body.get("tv", ""))
-    seconds = max(5, min(int(body.get("seconds") or 60), 3600))
+    seconds = max(5, min(int(body.get("seconds") or 60), 7200))
     kinds = [k for k in ("text", "image", "video", "prompt", "say")
              if body.get(k)]
     if len(kinds) != 1:
@@ -449,7 +473,8 @@ def show(body):
         url = value
     else:
         url = public(transcode(value, "http,https,tcp,tls,crypto"))
-    return play(names, url, body.get("title") or f"Screen Hub {kind}", announce)
+    return play(names, url, body.get("title") or f"Screen Hub {kind}", announce,
+                bool(body.get("only_if_idle")))
 
 
 class Handler(BaseHTTPRequestHandler):

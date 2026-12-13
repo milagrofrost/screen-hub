@@ -58,3 +58,9 @@ Weekdays at 7:15 both TVs show the Home Assistant to-do list **Morning duties** 
 8:15 any TV still showing it is sent home. Edit the list in Home Assistant; an empty list shows
 nothing. To rebuild it, add the **Local To-do** integration with a list of that name, then the two
 `Screen Hub morning duties` automations. Turn the first one off for holidays.
+
+## After school duties
+
+Weekdays at 3:30 the **After school duties** list shows until 5:00, only on TVs nobody is using
+(off, home screen, screensaver or a finished clip). A TV in use at 3:30 is skipped for the day.
+It uses `only_if_idle` on `/api/show`. A TV that is off gets turned on.
