@@ -82,36 +82,136 @@ def still_to_video(image, seconds):
     return out
 
 
-def wrap(draw, text, font, width):
-    lines = []
-    for paragraph in text.splitlines():
-        line = ""
-        for word in paragraph.split():
-            trial = f"{line} {word}".strip()
-            if line and draw.textlength(trial, font=font) > width:
-                lines.append(line)
-                line = word
-            else:
-                line = trial
-        lines.append(line)
-    return lines
+INLINE = re.compile(
+    r"\*\*(?P<bold>.+?)\*\*|`(?P<code>[^`]+)`|\[(?P<link>[^\]]*)\]\([^)]*\)"
+    r"|(?<![\w*])\*(?P<star>[^*\s](?:[^*]*[^*\s])?)\*(?![\w*])"
+    r"|(?<!\w)_(?P<under>[^_]+)_(?!\w)")
+# Pillow's built-in font has one weight and no italic, so styles use colour
+COLOURS = {"plain": "white", "bold": "white", "italic": (150, 200, 255),
+           "code": (255, 205, 110)}
+
+
+def inline(text):
+    """Split a line into (text, style) pieces."""
+    pieces, at = [], 0
+    for match in INLINE.finditer(text):
+        pieces.append((text[at:match.start()], "plain"))
+        kind = match.lastgroup
+        style = {"star": "italic", "under": "italic", "link": "plain"}.get(kind, kind)
+        pieces.append((match[kind], style))
+        at = match.end()
+    pieces.append((text[at:], "plain"))
+    return [piece for piece in pieces if piece[0]]
+
+
+def parse_markdown(text):
+    """One block per line: (kind, marker, pieces)."""
+    blocks, fenced = [], False
+    for line in text.replace("\r", "").strip("\n").split("\n"):
+        bare = line.strip()
+        if bare.startswith("```"):
+            fenced = not fenced
+        elif fenced:
+            blocks.append(("pre", "", [(line, "code")]))
+        elif not bare:
+            blocks.append(("gap", "", []))
+        elif re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", bare):
+            blocks.append(("rule", "", []))
+        elif match := re.match(r"(#{1,6})\s+(.*)", bare):
+            blocks.append((f"h{min(len(match[1]), 3)}", "", inline(match[2])))
+        elif match := re.match(r"([-*+]|\d+[.)])\s+(.*)", bare):
+            marker = "\u2022" if match[1] in "-*+" else match[1]
+            blocks.append(("item", marker, inline(match[2])))
+        elif match := re.match(r">\s?(.*)", bare):
+            blocks.append(("quote", "", inline(match[1])))
+        else:
+            blocks.append(("line", "", inline(bare)))
+    return blocks
+
+
+def plain_text(text):
+    """The words without the markdown symbols, for reading aloud."""
+    return "\n".join(marker.strip("\u2022") + " " * bool(marker.strip("\u2022"))
+                     + "".join(piece for piece, _ in pieces)
+                     for _, marker, pieces in parse_markdown(text)).strip()
+
+
+def layout(draw, blocks, size, width):
+    """Wrap the blocks at this text size. Return rows and whether all words fit."""
+    rows, fits = [], True
+    for kind, marker, pieces in blocks:
+        scale = {"h1": 1.6, "h2": 1.3, "h3": 1.1, "pre": 0.8}.get(kind, 1)
+        font = ImageFont.load_default(size=round(size * scale))
+        height = round(size * scale * 1.3)
+        if kind in ("gap", "rule"):
+            rows.append((kind, marker, font, [], 0, round(size * 0.7)))
+            continue
+        indent = {"item": round(size * 1.3), "quote": round(size * 0.8)}.get(kind, 0)
+        if kind == "pre":
+            tokens = [(pieces[0][0], "code")]
+        else:
+            tokens = [(t, style) for piece, style in pieces
+                      for t in re.split(r"(\s+)", piece) if t]
+        row, used, first = [], 0, True
+        for token, style in tokens:
+            stroke = 1 if style == "bold" or kind.startswith("h") else 0
+            wide = draw.textlength(token, font=font) + 2 * stroke
+            if token.isspace() and kind != "pre":
+                if row:
+                    row.append((" ", style, used, stroke))
+                    used += draw.textlength(" ", font=font)
+                continue
+            if row and used + wide > width - indent:
+                rows.append((kind, marker if first else "", font, row, used, height))
+                row, used, first = [], 0, False
+            fits = fits and wide <= width - indent
+            row.append((token, style, used, stroke))
+            used += wide
+        rows.append((kind, marker if first else "", font, row, used, height))
+    return rows, fits
 
 
 def text_card(text):
-    """Draw text as large as fits on a 720p card."""
+    """Draw markdown as large as fits on a 720p card."""
     image = Image.new("RGB", SIZE, (18, 24, 38))
     draw = ImageDraw.Draw(image)
-    width, height = SIZE[0] - 140, SIZE[1] - 100
-    for size in range(150, 23, -6):
-        font = ImageFont.load_default(size=size)
-        block = "\n".join(wrap(draw, text, font, width))
-        box = draw.multiline_textbbox((0, 0), block, font=font, align="center")
-        if box[2] - box[0] <= width and box[3] - box[1] <= height:
+    width, height = SIZE[0] - 140, SIZE[1] - 80
+    blocks = parse_markdown(text)
+    for size in range(120, 17, -4):
+        rows, fits = layout(draw, blocks, size, width)
+        total = sum(row[5] for row in rows)
+        if fits and total <= height:
             break
     else:
         raise Problem("That is too much text for one screen")
-    draw.multiline_text((SIZE[0] / 2, SIZE[1] / 2), block, font=font,
-                        fill="white", anchor="mm", align="center")
+    # Lists, quotes and code read best left-aligned; short messages centred
+    centred = not any(kind in ("item", "quote", "pre") for kind, _, _ in blocks)
+    widest = max((row[4] + (size * 1.3 if row[0] == "item" else 0) for row in rows),
+                 default=0)
+    left = (SIZE[0] - min(widest, width)) / 2
+    y = (SIZE[1] - total) / 2
+    for kind, marker, font, row, used, tall in rows:
+        x = (SIZE[0] - used) / 2 if centred else left
+        if kind == "rule":
+            draw.line((70, y + tall / 2, SIZE[0] - 70, y + tall / 2),
+                      fill=(110, 125, 150), width=3)
+        elif kind == "item":
+            x += size * 1.3
+            if marker == "\u2022":  # the built-in font has no bullet, so draw one
+                r, cy = size * 0.13, y + size * 0.6
+                draw.ellipse((left + r, cy - r, left + 3 * r, cy + r), fill=(150, 200, 255))
+            elif marker:
+                draw.text((left, y), marker, font=font, fill=(150, 200, 255))
+        elif kind == "quote":
+            draw.rectangle((x, y, x + size * 0.15, y + tall), fill=(150, 200, 255))
+            x += size * 0.8
+        elif kind == "pre":
+            draw.rectangle((left - 12, y, left + width + 12, y + tall), fill=(8, 11, 18))
+        for token, style, offset, stroke in row:
+            colour = COLOURS[style]
+            draw.text((x + offset, y), token, font=font, fill=colour,
+                      stroke_width=stroke, stroke_fill=colour)
+        y += tall
     return image
 
 
@@ -161,7 +261,7 @@ def spoken_card(text, repeat):
     """Show the words while a voice reads them."""
     speech = openai("audio/speech",
                     {"model": SPEECH_MODEL, "voice": SPEECH_VOICE,
-                     "input": text, "response_format": "mp3"},
+                     "input": plain_text(text), "response_format": "mp3"},
                     recent_speech, SPEECH_PER_HOUR)
     card = text_card(text)
     mp3, png, out = new_file(".mp3"), new_file(".png"), new_file(".mp4")
@@ -329,7 +429,7 @@ def show(body):
     kind, value = kinds[0], str(body[kinds[0]])
     announce = None  # set for spoken messages, which get a volume boost
     if kind == "text":
-        url = public(still_to_video(text_card(value[:1000]), seconds))
+        url = public(still_to_video(text_card(value[:3000]), seconds))
     elif kind == "say":
         repeat = max(1, min(int(body.get("repeat") or 3), 20))
         clip, announce = spoken_card(value[:600], repeat)

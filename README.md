@@ -11,6 +11,9 @@ The TV, NFS and service addresses in these files are from my network. Change the
 
 Part of my [homelab build guide](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom).
 
+Text is rendered as markdown: headings, bold, italics (shown in colour), lists, quotes, rules
+and code. Tables, images and emoji are not supported.
+
 ## Rebuild
 
 1. **TVs:** add the Media Assistant channel to each, and keep "Control by mobile apps" enabled.
