@@ -1,0 +1,40 @@
+screen_hub_show:
+  alias: Screen Hub show
+  fields:
+    kind:
+      description: text, image or video
+    tv:
+      description: tcl65, tcl55 or all (default is the dropdown)
+    content:
+      description: Text or link (default is the text box)
+    seconds:
+      description: How long text and pictures stay up
+  sequence:
+  - action: rest_command.screen_hub_show
+    data:
+      kind: '{{ kind | default(''text'') }}'
+      tv: '{{ tv | default(states(''input_select.screen_hub_tv'')) }}'
+      content: '{{ content | default(states(''input_text.screen_hub_content'')) }}'
+      seconds: '{{ seconds | default(60) }}'
+  mode: queued
+screen_hub_stop:
+  alias: Screen Hub stop
+  sequence:
+  - action: rest_command.screen_hub_stop
+    data:
+      tv: '{{ tv | default(states(''input_select.screen_hub_tv'')) }}'
+screen_hub_picture:
+  alias: Screen Hub AI picture
+  mode: queued
+  fields:
+    prompt:
+      description: What to draw (default is the text box)
+    tv:
+      description: tcl65, tcl55 or all (default is the dropdown)
+  sequence:
+  - action: rest_command.screen_hub_show
+    data:
+      kind: prompt
+      seconds: 300
+      tv: '{{ tv | default(states(''input_select.screen_hub_tv'')) }}'
+      content: '{{ prompt | default(states(''input_text.screen_hub_content'')) }}'

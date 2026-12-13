@@ -1,0 +1,10 @@
+resources:
+  - service.yaml
+  - deployment.yaml
+  - whisper.yaml
+configMapGenerator:
+  - name: screenhub-app
+    namespace: screenhub
+    files:
+      - hub.py
+      - page.html

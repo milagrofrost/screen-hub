@@ -1,0 +1,49 @@
+- id: screen_hub_voice
+  alias: Screen Hub voice message
+  description: 'Say: put <message> on the TV'
+  triggers:
+  - trigger: conversation
+    command:
+    - (put|show) {message} on [the] (TV|television)
+  conditions: []
+  actions:
+  - set_conversation_response: Putting it on the TV
+  - action: script.screen_hub_show
+    data:
+      kind: text
+      content: '{{ trigger.slots.message }}'
+  - set_conversation_response: Putting it on the TV
+  mode: queued
+- id: screen_hub_voice_picture
+  alias: Screen Hub voice picture
+  description: 'Say: draw a picture of <something>'
+  triggers:
+  - trigger: conversation
+    command:
+    - (draw|make|generate) [me] [a] picture of {subject} [on [the] (TV|television)]
+  conditions: []
+  actions:
+  - action: script.turn_on
+    target:
+      entity_id: script.screen_hub_picture
+    data:
+      variables:
+        prompt: '{{ trigger.slots.subject }}'
+  - set_conversation_response: Drawing it now
+- id: screen_hub_voice_say
+  alias: Screen Hub voice announcement
+  description: 'Say: announce <message> on the TV'
+  triggers:
+  - trigger: conversation
+    command:
+    - (say|announce) {message} on [the] (TV|television)
+  conditions: []
+  actions:
+  - action: script.turn_on
+    target:
+      entity_id: script.screen_hub_show
+    data:
+      variables:
+        kind: say
+        content: '{{ trigger.slots.message }}'
+  - set_conversation_response: Announcing it

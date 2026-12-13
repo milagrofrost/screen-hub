@@ -1,0 +1,42 @@
+# Screen Hub
+
+Send video, pictures, text, AI pictures and spoken messages to Roku TVs from Home Assistant.
+
+- `hub.py`, `page.html`: the hub, a small web service that renders MP4s with ffmpeg and tells the
+  [Media Assistant](https://github.com/MedievalApple/Media-Assistant) Roku channel to play them.
+- `*.yaml`: Kubernetes files (namespace `screenhub`, hub and Whisper pods).
+- `home-assistant/`: the entries added to Home Assistant.
+
+## Rebuild
+
+1. **TVs:** add the Media Assistant channel to each, and keep "Control by mobile apps" enabled.
+   TV names and addresses are in `TVS` in `deployment.yaml`.
+2. **Cluster:** `kubectl apply -k .`
+   Needs Cilium LoadBalancer IPAM (the hub is pinned to 10.10.100.35) and the NFS share named in
+   `whisper.yaml`.
+3. **OpenAI key** (AI pictures and speech; not stored in this repo). In PowerShell:
+
+   ```powershell
+   kubectl -n screenhub create secret generic openai "--from-literal=api-key=$(Read-Host -MaskInput 'OpenAI API key')"
+   ```
+
+4. **Home Assistant:**
+   - Merge `home-assistant/configuration.yaml` into the matching sections of `configuration.yaml`.
+   - Add `scripts.yaml` and `automations.yaml` entries to the files of the same names.
+   - Create a dashboard with the URL `screen-hub` and paste `dashboard.yaml` into its raw editor.
+   - Add the **Wyoming Protocol** integration: the `whisper` service address in `whisper.yaml`,
+     port 10300.
+   - In the Assist pipeline, set speech-to-text to faster-whisper.
+   - Restart Home Assistant.
+
+## API
+
+`POST /api/show` with JSON `{"tv": "tcl65", "text": "hi"}`. Instead of `text`, send `image` or
+`video` (a link), `prompt` (AI picture) or `say` (spoken, with optional `repeat`).
+`tv` can be `all`. `POST /api/stop` with `{"tv": "tcl65"}`.
+
+## Notes
+
+- There is no login. Keep it on the home network. OpenAI use is capped per hour.
+- The hub runs on the Home Assistant image (Python, ffmpeg, Pillow), pinned by digest.
+- If OpenAI retires a model, change `IMAGE_MODEL` in `deployment.yaml`.

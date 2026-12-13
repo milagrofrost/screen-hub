@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whisper
+  namespace: screenhub
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: whisper
+  template:
+    metadata:
+      labels:
+        app: whisper
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: whisper
+          image: docker.io/rhasspy/wyoming-whisper@sha256:02221f39679d361139c410a092641e0eade7e1f8692925825ffda2053b5453f3
+          args: ["--model", "base-int8", "--language", "en"]
+          ports:
+            - containerPort: 10300
+          readinessProbe:
+            tcpSocket: {port: 10300}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            # The model is kept on the NAS so a new pod does not fetch it again
+            - {name: models, mountPath: /data, subPath: screenhub-whisper}
+      volumes:
+        - name: models
+          nfs: {server: 10.10.101.210, path: /nfsshare/apps/homeass}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: whisper
+  namespace: screenhub
+spec:
+  # fixed, because the Wyoming integration in Home Assistant points here
+  clusterIP: 10.100.128.149
+  selector:
+    app: whisper
+  ports:
+    - port: 10300
+      targetPort: 10300

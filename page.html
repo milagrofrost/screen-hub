@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screen Hub</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px system-ui, sans-serif; max-width: 34rem; margin: 1.5rem auto; padding: 0 1rem; }
+  fieldset { margin: 0 0 1rem; border-radius: 8px; }
+  input, select, textarea, button { font: inherit; padding: .5rem; box-sizing: border-box; }
+  textarea, input[type=url], input[type=file] { width: 100%; margin-bottom: .5rem; }
+</style>
+<h1>Screen Hub</h1>
+<p>
+  <label>TV <select id="tv"></select></label>
+  <label>Seconds for pictures and text <input id="seconds" type="number" value="60" min="5" max="3600" size="5"></label>
+  <button id="stop">Stop</button>
+</p>
+<fieldset><legend>Text</legend>
+  <textarea id="text" rows="3"></textarea><button data-kind="text">Show text</button> <button data-kind="say">Say it out loud</button>
+</fieldset>
+<fieldset><legend>AI picture</legend>
+  <textarea id="prompt" rows="2" placeholder="Describe the picture"></textarea><button data-kind="prompt">Draw it</button>
+</fieldset>
+<fieldset><legend>Link to a picture or video</legend>
+  <input id="url" type="url" placeholder="https://...">
+  <button data-kind="image">It's a picture</button> <button data-kind="video">It's a video</button>
+</fieldset>
+<fieldset><legend>File from this device</legend>
+  <input id="file" type="file" accept="image/*,video/*"><button id="upload">Send file</button>
+</fieldset>
+<p id="status" role="status"></p>
+<script>
+const $ = id => document.getElementById(id);
+async function send(url, options) {
+  $('status').textContent = 'Working...';
+  try {
+    const reply = await (await fetch(url, { method: 'POST', ...options })).json();
+    $('status').textContent = Object.entries(reply).map(([k, v]) => k + ': ' + v).join(', ');
+  } catch (error) { $('status').textContent = 'Failed: ' + error; }
+}
+const json = body => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+fetch('/api/tvs').then(r => r.json()).then(names =>
+  [...names, 'all'].forEach(n => $('tv').add(new Option(n, n))));
+document.querySelectorAll('[data-kind]').forEach(button => button.onclick = () => {
+  const kind = button.dataset.kind;
+  send('/api/show', json({ tv: $('tv').value, seconds: +$('seconds').value,
+    [kind]: $({ text: 'text', say: 'text', prompt: 'prompt' }[kind] || 'url').value }));
+});
+$('stop').onclick = () => send('/api/stop', json({ tv: $('tv').value }));
+$('upload').onclick = () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  const query = new URLSearchParams({ tv: $('tv').value, seconds: $('seconds').value,
+    kind: file.type.startsWith('image/') ? 'image' : 'video' });
+  send('/api/upload?' + query, { headers: { 'X-Screen-Hub': '1' }, body: file });
+};
+</script>

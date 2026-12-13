@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: screenhub
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: screenhub
+  namespace: screenhub
+  annotations:
+    # fixed, because Home Assistant and the TVs use this address
+    lbipam.cilium.io/ips: 10.10.100.35
+spec:
+  type: LoadBalancer
+  selector:
+    app: screenhub
+  ports:
+    - port: 8080
+      targetPort: 8080

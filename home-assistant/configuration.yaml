@@ -1,0 +1,23 @@
+input_select:
+  screen_hub_tv:
+    name: Screen Hub TV
+    options:
+    - tcl65
+    - tcl55
+    - all
+input_text:
+  screen_hub_content:
+    name: Screen Hub text or link
+    max: 255
+rest_command:
+  screen_hub_show:
+    url: http://10.10.100.35:8080/api/show
+    method: post
+    content_type: application/json
+    payload: '{{ {"tv": tv, kind: content, "seconds": seconds} | tojson }}'
+    timeout: 600
+  screen_hub_stop:
+    url: http://10.10.100.35:8080/api/stop
+    method: post
+    content_type: application/json
+    payload: '{{ {"tv": tv} | tojson }}'
