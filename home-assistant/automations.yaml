@@ -63,6 +63,13 @@
     response_variable: duties
   - condition: template
     value_template: "{{ duties['todo.morning_duties']['items'] | count > 0 }}"
+  - action: weather.get_forecasts
+    target:
+      entity_id: weather.home
+    data:
+      type: daily
+    response_variable: forecast
+    continue_on_error: true
   - action: rest_command.screen_hub_show
     data:
       tv: all
@@ -70,6 +77,10 @@
       seconds: 3600
       content: |
         # Morning duties
+        {% set temp = state_attr('weather.home', 'temperature') %}{% if temp is not none %}
+        {% set day = forecast['weather.home'].forecast[0] if forecast is defined else none %}
+        > **{{ temp | round }}°** now{% if day %}, high {{ day.temperature | round }}°{% if 'snow' in day.condition %}, snow likely{% elif day.condition in ['rainy', 'pouring', 'lightning-rainy'] %}, rain likely{% endif %}{% endif %}. {{ 'Heavy jacket today.' if temp < 40 else 'Regular jacket is fine.' if temp < 65 else 'No jacket needed.' }}
+        {% endif %}
         {% for item in duties['todo.morning_duties']['items'] %}- {{ item.summary }}
         {% endfor %}
   mode: single
@@ -147,4 +158,98 @@
         - action: rest_command.screen_hub_stop
           data:
             tv: "{{ repeat.item.tv }}"
+  mode: single
+- id: screen_hub_cold_alarm
+  alias: Screen Hub fridge and freezer alarm
+  description: A freezer above 20F or the fridge above 45F for 30 minutes. Telegram always, TVs 7am to 9pm.
+  triggers:
+  - trigger: numeric_state
+    entity_id: sensor.apollo_temp_1b_42_410e44_temperature_probe
+    above: 20
+    for: {minutes: 30}
+    id: The freezer
+  - trigger: numeric_state
+    entity_id: sensor.apollo_temp_1b_42_2b9ce0_temperature_probe
+    above: 20
+    for: {minutes: 30}
+    id: The double fridge freezer side
+  - trigger: numeric_state
+    entity_id: sensor.apollo_temp_1b_42_2b9ce0_temperature_probe_2
+    above: 45
+    for: {minutes: 30}
+    id: The fridge
+  actions:
+  - variables:
+      message: >-
+        {{ trigger.id }} is too warm, {{ trigger.to_state.state | float | round }} degrees. Please check the door.
+  - action: notify.send_message
+    target:
+      entity_id: notify.YOUR_TELEGRAM_CHAT
+    data:
+      title: Too warm
+      message: '{{ message }}'
+    continue_on_error: true
+  - if:
+    - condition: time
+      after: '07:00:00'
+      before: '21:00:00'
+    then:
+    - action: rest_command.screen_hub_show
+      data:
+        tv: all
+        kind: say
+        seconds: 60
+        content: '{{ message }}'
+  mode: queued
+- id: screen_hub_cold_sensor_offline
+  alias: Screen Hub fridge sensor offline
+  description: Telegram if a temperature probe stops reporting for an hour, so the alarm is not silently blind.
+  triggers:
+  - trigger: state
+    entity_id:
+    - sensor.apollo_temp_1b_42_410e44_temperature_probe
+    - sensor.apollo_temp_1b_42_2b9ce0_temperature_probe
+    - sensor.apollo_temp_1b_42_2b9ce0_temperature_probe_2
+    to: unavailable
+    for: {hours: 1}
+  actions:
+  - action: notify.send_message
+    target:
+      entity_id: notify.YOUR_TELEGRAM_CHAT
+    data:
+      title: Temperature sensor offline
+      message: '{{ trigger.to_state.name }} has not reported for an hour.'
+  mode: queued
+- id: screen_hub_jackery_on_battery
+  alias: Screen Hub Jackery running on battery
+  description: The battery has fallen below 95% with no input power for 10 minutes.
+  triggers:
+  - trigger: template
+    value_template: >-
+      {{ states('sensor.explorer_1000_battery') | float(100) < 95
+         and states('sensor.explorer_1000_input_power') | float(999) <= 5 }}
+    for: {minutes: 10}
+  actions:
+  - variables:
+      message: >-
+        The Jackery is running on battery. {{ states('sensor.explorer_1000_battery') | int }} percent left,
+        about {{ states('sensor.explorer_1000_time_remaining') | float(0) | round }} hours.
+  - action: notify.send_message
+    target:
+      entity_id: notify.YOUR_TELEGRAM_CHAT
+    data:
+      title: Jackery on battery
+      message: '{{ message }}'
+    continue_on_error: true
+  - if:
+    - condition: time
+      after: '07:00:00'
+      before: '21:00:00'
+    then:
+    - action: rest_command.screen_hub_show
+      data:
+        tv: all
+        kind: say
+        seconds: 60
+        content: '{{ message }}'
   mode: single

@@ -64,3 +64,12 @@ nothing. To rebuild it, add the **Local To-do** integration with a list of that 
 Weekdays at 3:30 the **After school duties** list shows until 5:00, only on TVs nobody is using
 (off, home screen, screensaver or a finished clip). A TV in use at 3:30 is skipped for the day.
 It uses `only_if_idle` on `/api/show`. A TV that is off gets turned on.
+
+## Weather and alerts
+
+- The morning card starts with the temperature from `weather.home` and which jacket (heavy below 40°F).
+- A freezer above 20°F or the fridge above 45°F for 30 minutes sends a Telegram, and announces on
+  the TVs between 7am and 9pm. A probe silent for an hour sends a Telegram.
+- The Jackery alert fires when its battery drops under 95% with no input power. It cannot warn of a
+  whole-house outage if Home Assistant or the network loses power too.
+- The entity names are this house's; set your own, and your Telegram `notify` entity.
