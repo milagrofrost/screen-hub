@@ -359,7 +359,7 @@ main { box-sizing: border-box; max-width: 100%; padding: 40px 70px; }
 h1 { font-size: 1.6em; margin: 0 0 .4em } h2 { font-size: 1.3em; margin: 0 0 .4em } h3 { font-size: 1.1em; margin: 0 0 .4em }
 p, ul, ol { margin: .3em 0 }
 table { border-collapse: collapse; margin: .3em auto; }
-th, td { padding: .2em .7em; border-bottom: 2px solid #34405a; text-align: left; vertical-align: top; }
+th, td { padding: .2em .7em; border-bottom: 2px solid #34405a; text-align: left; vertical-align: top; white-space: nowrap; }  /* shrink the text, never wrap a cell; add style="white-space: normal" to allow it */
 th { color: #96c8ff; } td:first-child, th:first-child { font-weight: bold; }
 img { max-width: 100%; height: auto; border-radius: 10px; display: block; margin: .3em auto; }
 .low { color: #ffcd6e; }
