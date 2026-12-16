@@ -78,6 +78,32 @@ spec:
               value: service.mosquito.svc.cluster.local
             - name: MQTT_IMAGE_TOPICS
               value: ""
+            # Live cards (`{"live": "bus"}`): the topics they read. bus/mine is published by bus-sync,
+            # bus/eta is optional (the hub estimates without it), bus/stop is the stop's {"lat":..,"lon":..}.
+            - name: LIVE_TOPICS
+              value: bus/mine,bus/eta,bus/stop
+            # The stop is NOT in this repo. Either publish it once as a retained message:
+            #   mosquitto_pub -r -t bus/stop -m '{"lat":0.0,"lon":0.0}'
+            # or make a Secret by hand (see README); the secret is optional, the pod starts without it.
+            - name: BUS_STOP
+              valueFrom:
+                secretKeyRef: {name: bus-stop, key: latlon, optional: true}
+            # What `speed` in bus/mine means (mps, mph, kmh, knots). Only used when there is no ETA and
+            # too few positions to measure the bus's pace.
+            - name: BUS_SPEED_UNIT
+              value: mph
+            # Road route from the bus to the stop (OSRM API), fetched once per bus position. It is sent the
+            # bus's and the stop's coordinates: the public demo below means a third party sees the stop.
+            # Point it at your own OSRM, or set "" to turn routing off.
+            - name: ROUTE_URL
+              value: https://router.project-osrm.org
+            - name: LIVE_SIZE
+              value: 1280x720
+            - name: LIVE_MAX_MINUTES
+              value: "40"
+            # Clock times on live cards are local time
+            - name: TZ
+              value: America/New_York
           ports:
             - containerPort: 8080
           readinessProbe:

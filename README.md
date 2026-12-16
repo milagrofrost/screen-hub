@@ -49,6 +49,10 @@ topics listed in `MQTT_IMAGE_TOPICS` are read. The broker has no login, so neith
 `video` (a link; `image` also takes `mqtt:<topic>`), `prompt` (AI picture) or `say` (spoken, with optional `repeat`).
 `POST /api/preview` with `{"text": ...}` or `{"html": ...}` returns the card as a PNG without touching a TV.
 `tv` can be `all`. `POST /api/stop` with `{"tv": "tcl65"}`.
+`{"tv": "all", "live": "bus"}` shows a [live card](#live-bus-map) (optional `seconds`, `only_if_idle`);
+`POST /api/stop` with `{"live": "bus"}` stops it and sends the TVs that took it home.
+`POST /api/preview` with `{"live": "bus"}` draws the card from what MQTT said so far, or from made-up
+data with `"sample": {"stop": {"lat":..,"lon":..}, "points": [{"lat":..,"lon":..,"time":"...Z","heading":..,"distance_m":..}], "eta": {"minutes": 6, "arrives": "08:14"}, "now": "...Z", "tiles": false}`.
 
 ## Notes
 
@@ -59,6 +63,55 @@ topics listed in `MQTT_IMAGE_TOPICS` are read. The broker has no login, so neith
   such gate. OpenAI use is capped per hour.
 - The hub runs on the Home Assistant image (Python, ffmpeg, Pillow), pinned by digest.
 - If OpenAI retires a model, change `IMAGE_MODEL` in `screenhub.yaml`.
+
+## Live bus map
+
+`{"live": "bus"}` puts the school bus on the TVs: a map with your stop, the bus, its recent trail, and
+"Arrives 8:14 AM - 6 min". The hub keeps **one** HLS stream (`/live/bus/index.m3u8`, made by ffmpeg
+from one picture drawn about every 2 s when something changes; 2 frames a second, 720p) and points
+each TV at it once, so nothing is re-sent while it updates. A second TV joins the same stream. It stops
+when no TV is on it (the hub looks every 20 s; a TV sent Home or to another app is let go after a
+minute), on `POST /api/stop`, or after `LIVE_MAX_MINUTES` (40), whichever is first. Joining does not extend
+that time. It takes 10-15 s to start, and the TV shows it about 10-20 s late, as HLS does.
+
+MQTT topics (`LIVE_TOPICS`; the broker has no login, so the hub has none):
+
+- `bus/mine`, retained, about once a minute from `bus-sync`: `{"bus","lat","lon","speed","heading","time","distance_m"}`.
+- `bus/eta`, optional: `{"minutes": 6, "arrives": "08:14"}`. It is counted down and used for 5 minutes.
+  Without it the hub estimates from how fast the bus closed in over the last 5 minutes (else from `speed`,
+  in `BUS_SPEED_UNIT`) and writes "est.".
+- `bus/stop`, retained: `{"lat":..,"lon":..}`. **The stop is not in this repo.** Publish it once
+  (`mosquitto_pub -r -t bus/stop -m '{"lat":..,"lon":..}'`), or make a Secret by hand and restart the hub:
+  `kubectl -n screenhub create secret generic bus-stop --from-literal=latlon=LAT,LON`.
+  `bus/stop` wins over the Secret.
+
+The card says "Bus not on the map yet" (no position in the last 15 minutes), "Bus has passed" (it came within
+250 m and moved away), "Bus is at your stop", and shows "no update for N min" in amber after 3 minutes.
+If the bus is too far for the map, an arrow at the edge points to it. Clock times use `TZ`.
+
+**Road route.** With `ROUTE_URL` set (an OSRM-compatible server; the manifest uses the public demo,
+`https://router.project-osrm.org`), the hub asks it for the road from the bus to the stop once per bus
+position (about once a minute, never per frame; 6 s timeout, `ScreenHub` User-Agent), draws it on the map,
+zooms so the whole road is in view, and shows "1.4 mi by road". Without `bus/eta` the arrival is estimated
+from the road distance at the bus's recent pace, kept between 0.7x and 3x the router's drive time (marked
+"est."). If a request fails, the card keeps the last route for up to 2.5 minutes, then the trail and
+straight-line figures. **Privacy:** while a live card runs, the bus's and the stop's coordinates go to that
+service every minute, so with the public demo a third party sees where the stop is. Set `ROUTE_URL` to `""`
+to turn routing off, or run your own OSRM. A sample for `/api/preview` can carry its own road in
+`"route": {"coords": [[lat, lon], ...], "dist": metres, "dur": seconds}`, or `"routing": false`.
+
+The map is OpenStreetMap, with the required credit drawn on it. Its tiles (zoom 16, 15, 14 around the
+stop, about 35 each) are fetched one at a time with a `ScreenHub` User-Agent, kept on disk and never
+fetched per frame; OSM learns the area of the stop from them. If they cannot be fetched the card is a dark
+grid with the dots. Use `TILE_URL` for another tile server.
+
+To try it with no TV and no bus: `POST /api/preview` with a `sample` (above). To try the stream,
+run `hub.py` locally with `LIVE_TOPICS` set and fetch `/live/bus/index.m3u8`; segments appear within 15 s.
+
+Home Assistant: `script.screen_hub_bus_start` / `_stop` and the automations `Screen Hub school bus map`
+(weekdays 8:00, takes over a TV showing the morning duties, otherwise only a TV nobody is using) and
+`... end` (8:35). The morning duties end automation now only sends a TV home if it still shows the
+1-hour duties card, so it does not cut the bus map at 8:15.
 
 ## Morning duties
 

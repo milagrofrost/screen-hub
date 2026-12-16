@@ -38,3 +38,23 @@ screen_hub_picture:
       seconds: 300
       tv: '{{ tv | default(states(''input_select.screen_hub_tv'')) }}'
       content: '{{ prompt | default(states(''input_text.screen_hub_content'')) }}'
+screen_hub_bus_start:
+  alias: Screen Hub bus map
+  description: Start the live school bus card on the TVs (one stream, updates itself).
+  fields:
+    tv:
+      description: tcl65, tcl55 or all (default all)
+  sequence:
+  - action: rest_command.screen_hub_show
+    data:
+      tv: '{{ tv | default(''all'') }}'
+      kind: live
+      content: bus
+      seconds: 2400
+screen_hub_bus_stop:
+  alias: Screen Hub bus map stop
+  description: Stop the live bus card and send the TVs that showed it home.
+  sequence:
+  - action: rest_command.screen_hub_live_stop
+    data:
+      live: bus

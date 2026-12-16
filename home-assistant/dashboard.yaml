@@ -50,6 +50,20 @@ views:
           perform_action: script.screen_hub_picture
           data: {}
       - type: button
+        name: Bus map
+        icon: mdi:bus-clock
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_bus_start
+          data: {}
+      - type: button
+        name: Bus off
+        icon: mdi:bus-stop
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_bus_stop
+          data: {}
+      - type: button
         name: Stop
         icon: mdi:stop
         tap_action:

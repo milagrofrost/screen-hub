@@ -101,7 +101,9 @@
       sequence:
       - if:
         - condition: template
-          value_template: "{{ state_attr(repeat.item.player, 'app_id') | string == '782875' }}"
+          value_template: >-
+            {{ state_attr(repeat.item.player, 'app_id') | string == '782875'
+               and state_attr(repeat.item.player, 'media_duration') | int(0) in range(3598, 3603) }}
         then:
         - action: rest_command.screen_hub_stop
           data:
@@ -252,4 +254,42 @@
         kind: say
         seconds: 60
         content: '{{ message }}'
+  mode: single
+- id: screen_hub_bus
+  alias: Screen Hub school bus map
+  description: Weekdays 8:00, show the live bus map. A TV already showing a Screen Hub card (the morning duties) is taken over; any other TV only if nobody is using it.
+  triggers:
+  - trigger: time
+    at: '08:00:00'
+  conditions:
+  - condition: time
+    weekday: [mon, tue, wed, thu, fri]
+  actions:
+  - repeat:
+      for_each:
+      - {tv: tcl65, player: media_player.65_tcl_roku_tv}
+      - {tv: tcl55, player: media_player.tcl55}
+      sequence:
+      - action: rest_command.screen_hub_show
+        data:
+          tv: "{{ repeat.item.tv }}"
+          kind: live
+          content: bus
+          seconds: 2100
+          only_if_idle: "{{ state_attr(repeat.item.player, 'app_id') | string != '782875' }}"
+        continue_on_error: true
+  mode: single
+- id: screen_hub_bus_end
+  alias: Screen Hub school bus map end
+  description: Weekdays 8:35, stop the live bus map (the hub also stops it by itself after 40 minutes).
+  triggers:
+  - trigger: time
+    at: '08:35:00'
+  conditions:
+  - condition: time
+    weekday: [mon, tue, wed, thu, fri]
+  actions:
+  - action: rest_command.screen_hub_live_stop
+    data:
+      live: bus
   mode: single
