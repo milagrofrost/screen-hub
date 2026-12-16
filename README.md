@@ -77,9 +77,14 @@ that time. It takes 10-15 s to start, and the TV shows it about 10-20 s late, as
 MQTT topics (`LIVE_TOPICS`; the broker has no login, so the hub has none):
 
 - `bus/mine`, retained, about once a minute from `bus-sync`: `{"bus","lat","lon","speed","heading","time","distance_m"}`.
-- `bus/eta`, optional: `{"minutes": 6, "arrives": "08:14"}`. It is counted down and used for 5 minutes.
-  Without it the hub estimates from how fast the bus closed in over the last 5 minutes (else from `speed`,
-  in `BUS_SPEED_UNIT`) and writes "est.".
+- `bus/eta`, from `bus-sync`: `{"minutes": 6.4, "arrives": "08:14", "state": "driving"|"waiting"|"at_stop", "time": epoch}`.
+  Counted down and used for 5 minutes after `time` (an old retained one is ignored), shown **without** "est.".
+  `waiting` means the run has not started and the time is the timetable's: the card says "Due 8:14 AM - in 9 min".
+  It is not published once the bus has passed. Without a fresh `bus/eta` the hub estimates from the route (else
+  from how fast the bus closed in over the last 5 minutes, else from `speed` in `BUS_SPEED_UNIT`) and writes "est.".
+- `bus/route`, from `bus-sync`: `{"coords": [[lat, lon], ...], "dist_m": metres left, "dur_s": planned seconds left, "time": epoch}`,
+  the planned bus route from the bus to the stop. While it is under 3 minutes old the card draws it (thinned to about
+  600 points), zooms so all of it is in view, and shows "2.6 mi by bus route".
 - `bus/stop`, retained: `{"lat":..,"lon":..}`. **The stop is not in this repo.** Publish it once
   (`mosquitto_pub -r -t bus/stop -m '{"lat":..,"lon":..}'`), or make a Secret by hand and restart the hub:
   `kubectl -n screenhub create secret generic bus-stop --from-literal=latlon=LAT,LON`.
@@ -89,16 +94,15 @@ The card says "Bus not on the map yet" (no position in the last 15 minutes), "Bu
 250 m and moved away), "Bus is at your stop", and shows "no update for N min" in amber after 3 minutes.
 If the bus is too far for the map, an arrow at the edge points to it. Clock times use `TZ`.
 
-**Road route.** With `ROUTE_URL` set (an OSRM-compatible server; the manifest uses the public demo,
-`https://router.project-osrm.org`), the hub asks it for the road from the bus to the stop once per bus
-position (about once a minute, never per frame; 6 s timeout, `ScreenHub` User-Agent), draws it on the map,
-zooms so the whole road is in view, and shows "1.4 mi by road". Without `bus/eta` the arrival is estimated
-from the road distance at the bus's recent pace, kept between 0.7x and 3x the router's drive time (marked
-"est."). If a request fails, the card keeps the last route for up to 2.5 minutes, then the trail and
-straight-line figures. **Privacy:** while a live card runs, the bus's and the stop's coordinates go to that
-service every minute, so with the public demo a third party sees where the stop is. Set `ROUTE_URL` to `""`
-to turn routing off, or run your own OSRM. A sample for `/api/preview` can carry its own road in
-`"route": {"coords": [[lat, lon], ...], "dist": metres, "dur": seconds}`, or `"routing": false`.
+**Fallback road route.** With no fresh `bus/route`, and only if `ROUTE_URL` is set (an OSRM-compatible server; it is
+empty by default), the hub asks it for the road from the bus to the stop once per bus position (never per frame;
+6 s timeout, `ScreenHub` User-Agent) and shows "1.4 mi by road". Without `bus/eta` the arrival is then estimated from
+that distance at the bus's recent pace, kept between 0.7x and 3x the router's drive time (marked "est."). A failed
+request keeps the last route for 2.5 minutes, then the trail. **Privacy:** with the planned route from MQTT nothing
+leaves the house. With `ROUTE_URL` set, the bus's and the stop's coordinates go to that service every minute, so with
+a public demo server a third party sees where the stop is. A preview sample can carry `"planned": {"coords": ..., "dist_m": ...}`
+(a `bus/route` message), or `"route": {"coords": [[lat, lon], ...], "dist": metres, "dur": seconds}` (a fetched road),
+or `"routing": false`.
 
 The map is OpenStreetMap, with the required credit drawn on it. Its tiles (zoom 16, 15, 14 around the
 stop, about 35 each) are fetched one at a time with a `ScreenHub` User-Agent, kept on disk and never
