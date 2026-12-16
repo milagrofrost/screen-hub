@@ -676,7 +676,7 @@ SPEED_UNITS = {"mps": 1.0, "mph": 0.44704, "kmh": 0.277778, "knots": 0.514444}
 BUS_SPEED_UNIT = os.environ.get("BUS_SPEED_UNIT", "mph")  # what `speed` in bus/mine means (only a fallback is built on it)
 BUS_GONE = 15 * 60  # no position for this long: "not on the map yet"
 BUS_LATE = 3 * 60   # no new position for this long: warn
-LEVELS = (16, 15, 14, 13)  # map zoom levels, closest first (the first two or three are drawn ahead of time)
+LEVELS = (16, 15, 14, 13, 12, 11)  # map zoom levels, closest first (15 and 14 are fetched ahead of time)
 # A routing service (OSRM API) draws the road from the bus to the stop. Once per bus position, never per
 # frame. It is sent the bus's and the stop's coordinates. Empty turns it off.
 ROUTE_URL = os.environ.get("ROUTE_URL", "https://router.project-osrm.org").rstrip("/")
@@ -911,10 +911,10 @@ class Tiles:
         time.sleep(0.15)
         return image
 
-    def build(self, center, z):
-        sx, sy = world_px(*center, z)
-        x0, x1 = math.floor((sx - 770) / 256), math.floor((sx + 770) / 256)  # enough for the widest view shift
-        y0, y1 = math.floor((sy - 370) / 256), math.floor((sy + 570) / 256)
+    def build(self, bx, by, z):
+        """Stitch the tiles around world pixel (bx, by), a multiple of 256: room for a view moved up to 128 px."""
+        x0, x1 = math.floor((bx - 780) / 256), math.floor((bx + 780) / 256)
+        y0, y1 = math.floor((by - 400) / 256), math.floor((by + 600) / 256)
         canvas = Image.new("RGB", ((x1 - x0 + 1) * 256, (y1 - y0 + 1) * 256), (28, 36, 52))
         got = total = 0
         for ty in range(y0, y1 + 1):
@@ -931,30 +931,34 @@ class Tiles:
         canvas = ImageEnhance.Brightness(ImageEnhance.Color(canvas).enhance(0.75)).enhance(0.72)
         return canvas, x0 * 256, y0 * 256
 
-    def get(self, center, z, wait=False):
-        """(image, left, top) of the map at zoom z, or None while it is not ready."""
-        key = (z, round(center[0], 4), round(center[1], 4))
+    def get(self, cx, cy, z, wait=False):
+        """(image, left, top) of a map at zoom z that covers the view centred on world pixel (cx, cy), or None
+        while it is not ready (it is then fetched in the background; the older maps are kept to reuse)."""
+        need = (cx - 640, cy - 260, cx + 640, cy + 460)
         with self.lock:
-            if key in self.done:
-                return self.done[key]
+            for found in self.done.get(z, []):
+                image, left, top = found
+                if left <= need[0] and top <= need[1] and left + image.width >= need[2] and top + image.height >= need[3]:
+                    return found
+            key = (z, round(cx / 256), round(cy / 256))
             if time.time() < self.retry_at or key in self.busy:
                 return None
             self.busy.add(key)
         if not wait:
-            threading.Thread(target=self._fetch, args=(key, center, z), daemon=True).start()
+            threading.Thread(target=self._fetch, args=(key, z), daemon=True).start()
             return None
-        return self._fetch(key, center, z)
+        return self._fetch(key, z)
 
-    def _fetch(self, key, center, z):
+    def _fetch(self, key, z):
         try:
-            result = self.build(center, z)
+            result = self.build(key[1] * 256, key[2] * 256, z)
         except Exception as error:
             print(f"live: map failed: {error!r}", flush=True)
             result = None
         with self.lock:
             self.busy.discard(key)
             if result:
-                self.done[key] = result
+                self.done[z] = ([result] + self.done.get(z, []))[:2]  # two per zoom keeps memory small
         return result
 
 
@@ -984,28 +988,27 @@ def bus_lines(info):
 
 
 def choose_view(info, tiles, wait):
-    """Pick the zoom and centre so the stop and bus both fit. Return (z, cx, cy, map, offscreen)."""
+    """Pick the closest zoom at which the stop, the bus and the whole route are in view, centred on all of
+    them. Return (z, cx, cy, map, offscreen); offscreen means even the widest map was too small."""
     stop, bus = info["stop"], info["bus"]
     if not stop:
         z, (cx, cy) = 15, (world_px(bus["lat"], bus["lon"], 15) if bus else (0, 0))
         return z, cx, cy, None, False
     options = []
     for z in LEVELS:
-        sx, sy = world_px(*stop, z)
-        points = [(sx, sy)] + ([world_px(bus["lat"], bus["lon"], z)] if bus else [])
-        if info["route"]:  # the whole road should be in view
+        points = [world_px(*stop, z)] + ([world_px(bus["lat"], bus["lon"], z)] if bus else [])
+        if info["route"]:
             line = info["route"]["coords"]
-            points += [world_px(*line[i], z) for i in range(0, len(line), max(1, len(line) // 80))]
+            points += [world_px(*line[i], z) for i in range(0, len(line), max(1, len(line) // 120))]
         xs, ys = [p[0] for p in points], [p[1] for p in points]
-        cx = min(max((min(xs) + max(xs)) / 2, sx - 130), sx + 130)  # how far the map may move off the stop
-        cy = min(max((min(ys) + max(ys)) / 2, sy - 110), sy + 110)
-        if all(abs(px - cx) <= 550 and -170 <= py - cy <= 170 for px, py in points):
+        cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        if max(xs) - min(xs) <= 1140 and max(ys) - min(ys) <= 380:  # the map part of the card is 1280x520
             options.append((z, cx, cy))
     offscreen = not options
     if offscreen:
         options = [(LEVELS[-1], *world_px(*stop, LEVELS[-1]))]
     for z, cx, cy in options:
-        if found := tiles.get(stop, z, wait):
+        if found := tiles.get(cx, cy, z, wait):
             return z, cx, cy, found, offscreen
     return *options[0], None, offscreen
 
@@ -1475,7 +1478,7 @@ if __name__ == "__main__":
     MEDIA.mkdir(parents=True, exist_ok=True)
     if LIVE_TOPICS and BUS.stop:
         for level in LEVELS[1:3]:  # draw the map of the stop now, so the first morning has it
-            TILES.get(BUS.stop, level)
+            TILES.get(*world_px(*BUS.stop, level), level)
     if MQTT_HOST and (MQTT_IMAGE_TOPICS or LIVE_TOPICS):
         threading.Thread(target=mqtt_listen, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
