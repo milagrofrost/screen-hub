@@ -69,6 +69,9 @@ spec:
               value: tcl65=10.10.101.101,tcl55=10.10.101.173
             - name: IMAGE_MODEL
               value: gpt-image-2.6-flare
+            # Size of cards (text, html) and pictures. Videos stay 720p. Default 1280x720.
+            - name: RENDER_SIZE
+              value: 1920x1080
             # Pictures from MQTT (camera snapshots): only these topics are read, and a card or
             # an `image` can refer to one as "mqtt:<topic>". Comma separated; empty turns it off.
             - name: MQTT_HOST
