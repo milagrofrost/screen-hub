@@ -33,6 +33,9 @@ rebuild it. This repo is **public**: no keys, tokens, or private details.
 - Roku has no "set volume": the hub steps with volume keys and reads `/query/audio-device`.
 - `/query/media-player` can still say `play` after a clip has ended.
 - TV names are listed twice: `TVS` in `screenhub.yaml` and the Home Assistant dropdown.
+- HTML cards are drawn by `render.py` in a second container (Playwright image). It must stay on
+  127.0.0.1 with JavaScript and network off: the hub has no login. Don't widen either.
+- `mqtt:` pictures only come from the topics in `MQTT_IMAGE_TOPICS`. Don't add broker credentials.
 - The hub runs on the Home Assistant image to get Python, ffmpeg and Pillow. It has no font files,
   only Pillow's built-in one (no bullet glyph, no italic, no emoji).
 - OpenAI retires models. List what the key can use before changing `IMAGE_MODEL` or `SPEECH_MODEL`.

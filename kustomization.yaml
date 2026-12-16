@@ -6,4 +6,5 @@ configMapGenerator:
     namespace: screenhub
     files:
       - hub.py
+      - render.py
       - page.html

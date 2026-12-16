@@ -69,6 +69,12 @@ spec:
               value: tcl65=10.10.101.101,tcl55=10.10.101.173
             - name: IMAGE_MODEL
               value: gpt-image-2.6-flare
+            # Pictures from MQTT (camera snapshots): only these topics are read, and a card or
+            # an `image` can refer to one as "mqtt:<topic>". Comma separated; empty turns it off.
+            - name: MQTT_HOST
+              value: service.mosquito.svc.cluster.local
+            - name: MQTT_IMAGE_TOPICS
+              value: ""
           ports:
             - containerPort: 8080
           readinessProbe:
@@ -80,6 +86,22 @@ spec:
             - {name: app, mountPath: /app}
             - {name: cache, mountPath: /media-cache}
             - {name: openai, mountPath: /secrets/openai, readOnly: true}
+        - name: render
+          # Draws HTML cards for the hub. Playwright's image carries Chromium. It listens on
+          # 127.0.0.1 only (containers in a pod share localhost), with JavaScript and network off.
+          # TODO before applying: pin the digest, as for the other images.
+          image: mcr.microsoft.com/playwright/python:v1.66.0-noble
+          command: ["python3", "-u", "/app/render.py"]
+          env:
+            - name: RENDER_NO_SANDBOX
+              value: "1"
+          readinessProbe:
+            httpGet: {path: /health, port: 8081, host: 127.0.0.1}
+          resources:
+            requests: {cpu: 50m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: app, mountPath: /app, readOnly: true}
       volumes:
         - name: app
           configMap: {name: screenhub-app}
