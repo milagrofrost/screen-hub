@@ -358,7 +358,7 @@ HTML_PAGE = """<!doctype html><meta charset="utf-8">
 <style>
 html { background: #121826; color: #fff; font: __SIZE__px/1.3 "DejaVu Sans", "Noto Sans", Arial, sans-serif; }
 body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-main { box-sizing: border-box; max-width: 100%; padding: 40px 70px; }
+main { box-sizing: border-box; max-width: 100%; padding: 20px 35px; }
 h1 { font-size: 1.6em; margin: 0 0 .4em } h2 { font-size: 1.3em; margin: 0 0 .4em } h3 { font-size: 1.1em; margin: 0 0 .4em }
 p, ul, ol { margin: .3em 0 }
 table { border-collapse: collapse; margin: .3em auto; }
