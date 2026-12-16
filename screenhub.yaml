@@ -103,8 +103,12 @@ spec:
           env:
             - name: RENDER_NO_SANDBOX
               value: "1"
+          # exec, not httpGet: an httpGet `host` makes the kubelet call the node's 127.0.0.1, not the pod's.
           readinessProbe:
-            httpGet: {path: /health, port: 8081, host: 127.0.0.1}
+            exec:
+              command: [python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=2)"]
+            periodSeconds: 10
+            timeoutSeconds: 3
           resources:
             requests: {cpu: 50m, memory: 256Mi}
             limits: {memory: 1Gi}
