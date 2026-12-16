@@ -89,9 +89,17 @@ spec:
         - name: render
           # Draws HTML cards for the hub. Playwright's image carries Chromium. It listens on
           # 127.0.0.1 only (containers in a pod share localhost), with JavaScript and network off.
-          # TODO before applying: pin the digest, as for the other images.
-          image: mcr.microsoft.com/playwright/python:v1.66.0-noble
-          command: ["python3", "-u", "/app/render.py"]
+          # The image has Chromium but not the Python package that drives it, so install it into /tmp
+          # first (needs internet at start). Keep the version equal to the image tag.
+          image: mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              pip install -q --no-cache-dir --disable-pip-version-check --target /tmp/pylib playwright==1.66.0
+              export PYTHONPATH=/tmp/pylib
+              exec python3 -u /app/render.py
           env:
             - name: RENDER_NO_SANDBOX
               value: "1"
