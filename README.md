@@ -11,8 +11,15 @@ The TV, NFS and service addresses in these files are from my network. Change the
 
 Part of my [homelab build guide](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom).
 
-Text is rendered as markdown: headings, bold, italics (shown in colour), lists, quotes, rules
-and code. Tables, images and emoji are not supported.
+`text` is rendered as markdown: headings, bold, italics (shown in colour), lists, quotes, rules
+and code. Tables and emoji are not supported there.
+
+`html` is drawn by a headless Chromium in a second container of the same pod, so tables, pictures,
+emoji and two-column layouts work. A bare `<table>` or `<ul>` already looks right (dark card, large
+text, shrunk until it fits 1280x720); your own `<style>` and inline styles are allowed. Scripts and
+every network request are blocked. `<img src>` can be a link, a `data:` picture or `mqtt:<topic>`: the
+latest message on that MQTT topic (a JPEG or PNG, raw or base64), for example a camera snapshot. Only
+topics listed in `MQTT_IMAGE_TOPICS` are read. The broker has no login, so neither does the hub.
 
 ## Rebuild
 
@@ -38,8 +45,9 @@ and code. Tables, images and emoji are not supported.
 
 ## API
 
-`POST /api/show` with JSON `{"tv": "tcl65", "text": "hi"}`. Instead of `text`, send `image` or
-`video` (a link), `prompt` (AI picture) or `say` (spoken, with optional `repeat`).
+`POST /api/show` with JSON `{"tv": "tcl65", "text": "hi"}`. Instead of `text`, send `html`, `image` or
+`video` (a link; `image` also takes `mqtt:<topic>`), `prompt` (AI picture) or `say` (spoken, with optional `repeat`).
+`POST /api/preview` with `{"text": ...}` or `{"html": ...}` returns the card as a PNG without touching a TV.
 `tv` can be `all`. `POST /api/stop` with `{"tv": "tcl65"}`.
 
 ## Notes

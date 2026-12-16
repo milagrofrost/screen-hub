@@ -5,6 +5,8 @@ import io
 import json
 import os
 import re
+import socket
+import struct
 import subprocess
 import threading
 import time
@@ -230,6 +232,164 @@ def fetch_image(url):
     return Image.open(io.BytesIO(data))
 
 
+# ---------------------------------------------------------------- HTML cards and MQTT pictures
+
+RENDER_URL = os.environ.get("RENDER_URL", "http://127.0.0.1:8081")  # the renderer container in this pod
+MQTT_HOST = os.environ.get("MQTT_HOST", "")  # empty turns MQTT pictures off
+MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+MQTT_IMAGE_TOPICS = [t for t in os.environ.get("MQTT_IMAGE_TOPICS", "").split(",") if t]  # the only topics read
+MAX_MQTT_IMAGE = 5 * 1024 * 1024
+snapshots = {}  # MQTT topic -> latest message (a picture, raw or base64)
+
+
+def mqtt_listen():
+    """Keep the latest message of each topic in MQTT_IMAGE_TOPICS (retained ones arrive at once).
+    The broker has no login, so this connects without one. Reconnects by itself."""
+    def enc(text):
+        raw = text.encode()
+        return struct.pack(">H", len(raw)) + raw
+
+    def size(n):
+        out = b""
+        while True:
+            n, digit = divmod(n, 128)
+            out += bytes([digit | (128 if n else 0)])
+            if not n:
+                return out
+
+    while True:
+        try:
+            with socket.create_connection((MQTT_HOST, MQTT_PORT), 10) as sock:
+                sock.settimeout(30)
+                hello = enc("MQTT") + bytes([4, 2]) + struct.pack(">H", 60) + enc("screenhub-" + uuid.uuid4().hex[:8])
+                sock.sendall(b"\x10" + size(len(hello)) + hello)
+                subs = struct.pack(">H", 1) + b"".join(enc(topic) + b"\x00" for topic in MQTT_IMAGE_TOPICS)
+                sock.sendall(b"\x82" + size(len(subs)) + subs)
+                buf, skip = bytearray(), 0
+                while True:
+                    try:
+                        data = sock.recv(65536)
+                    except socket.timeout:
+                        sock.sendall(b"\xc0\x00")  # keep-alive ping
+                        continue
+                    if not data:
+                        raise OSError("the broker closed the connection")
+                    if skip:  # the rest of a message that was too big to keep
+                        drop = min(skip, len(data))
+                        skip, data = skip - drop, data[drop:]
+                    buf += data
+                    while len(buf) >= 2:
+                        i, n, mult = 1, 0, 1
+                        while i < len(buf):
+                            digit = buf[i]
+                            i += 1
+                            n += (digit & 127) * mult
+                            mult *= 128
+                            if not digit & 128:
+                                break
+                        else:
+                            break  # the length itself is not all here yet
+                        if n > MAX_MQTT_IMAGE + 1000:
+                            skip = max(0, i + n - len(buf))
+                            del buf[:i + n]
+                            continue
+                        if len(buf) < i + n:
+                            break
+                        first, body = buf[0], bytes(buf[i:i + n])
+                        del buf[:i + n]
+                        if first >> 4 == 3:  # PUBLISH
+                            at = 2 + struct.unpack(">H", body[:2])[0]
+                            topic = body[2:at].decode(errors="replace")
+                            snapshots[topic] = body[at + (2 if (first >> 1) & 3 else 0):]
+        except OSError as error:
+            print(f"MQTT: {error}; trying again in 15 s", flush=True)
+            time.sleep(15)
+
+
+def picture_bytes(data):
+    """A picture's bytes and type, from raw bytes or base64 text."""
+    for candidate in (data, None):
+        if candidate is None:
+            try:
+                candidate = base64.b64decode(data.strip(), validate=True)
+            except ValueError:
+                break
+        for head, mime in ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG", "image/png")):
+            if candidate.startswith(head):
+                return candidate, mime
+    raise Problem("That is not a JPEG or PNG picture")
+
+
+def snapshot(topic):
+    if topic not in snapshots:
+        raise Problem(f"No picture has arrived on MQTT topic {topic}"
+                      + ("" if topic in MQTT_IMAGE_TOPICS or MQTT_HOST else " (MQTT is off)"))
+    return picture_bytes(snapshots[topic])
+
+
+def picture_data_uri(src):
+    """Let a card use a link, an MQTT topic ("mqtt:camera/front") or a data: picture."""
+    src = src.strip()
+    if src.startswith("data:image/"):
+        return src
+    if src.startswith("mqtt:"):
+        data, mime = snapshot(src[5:])
+    else:
+        with urllib.request.urlopen(check_url(src), timeout=30) as response:
+            raw = response.read(MAX_IMAGE + 1)
+        if len(raw) > MAX_IMAGE:
+            raise Problem("That picture is over 30 MB")
+        data, mime = picture_bytes(raw)
+    return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
+
+def inline_pictures(html):
+    return re.sub(r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2""",
+                  lambda m: f'{m[1]}"{picture_data_uri(m[3])}"', html, flags=re.I | re.S)
+
+
+# The page around whatever HTML Home Assistant sends: the same dark card as text, so a bare <table> looks right.
+# The policy blocks scripts and every request but data: pictures (the renderer enforces that too).
+HTML_PAGE = """<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<style>
+html { background: #121826; color: #fff; font: __SIZE__px/1.3 "DejaVu Sans", "Noto Sans", Arial, sans-serif; }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+main { box-sizing: border-box; max-width: 100%; padding: 40px 70px; }
+h1 { font-size: 1.6em; margin: 0 0 .4em } h2 { font-size: 1.3em; margin: 0 0 .4em } h3 { font-size: 1.1em; margin: 0 0 .4em }
+p, ul, ol { margin: .3em 0 }
+table { border-collapse: collapse; margin: .3em auto; }
+th, td { padding: .2em .7em; border-bottom: 2px solid #34405a; text-align: left; vertical-align: top; }
+th { color: #96c8ff; } td:first-child, th:first-child { font-weight: bold; }
+img { max-width: 100%; height: auto; border-radius: 10px; display: block; margin: .3em auto; }
+.low { color: #ffcd6e; }
+</style>
+<main>__BODY__</main>"""
+
+
+def render_html(page):
+    request = urllib.request.Request(
+        f"{RENDER_URL}/render", data=json.dumps({"html": page, "width": SIZE[0], "height": SIZE[1]}).encode(),
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return Image.open(io.BytesIO(response.read())).convert("RGB")
+    except urllib.error.HTTPError as error:
+        raise Problem(f"The HTML renderer refused that page: {error.read()[:200].decode(errors='replace')}") from None
+    except OSError as error:
+        raise Problem(f"The HTML renderer did not answer: {error}") from None
+
+
+def html_card(html):
+    """Draw HTML as large as fits on a 720p card."""
+    body = inline_pictures(html)
+    for size in range(64, 17, -4):
+        image = render_html(HTML_PAGE.replace("__SIZE__", str(size)).replace("__BODY__", body))
+        if image.width <= SIZE[0] and image.height <= SIZE[1]:
+            return image
+    raise Problem("That is too much for one screen")
+
+
 def openai(endpoint, body, recent, limit, ready=True):
     """Call OpenAI with the stored key, within an hourly limit."""
     if not KEY_FILE.is_file() or not ready:
@@ -453,7 +613,7 @@ def play(names, url, title, announce_seconds=None, only_if_idle=False):
 def show(body):
     names = targets(body.get("tv", ""))
     seconds = max(5, min(int(body.get("seconds") or 60), 7200))
-    kinds = [k for k in ("text", "image", "video", "prompt", "say")
+    kinds = [k for k in ("text", "html", "image", "video", "prompt", "say")
              if body.get(k)]
     if len(kinds) != 1:
         raise Problem("Send exactly one of: text, image, video, prompt, say")
@@ -461,12 +621,16 @@ def show(body):
     announce = None  # set for spoken messages, which get a volume boost
     if kind == "text":
         url = public(still_to_video(text_card(value[:3000]), seconds))
+    elif kind == "html":
+        url = public(still_to_video(html_card(value[:100_000]), seconds))
     elif kind == "say":
         repeat = max(1, min(int(body.get("repeat") or 3), 20))
         clip, announce = spoken_card(value[:600], repeat)
         url = public(clip)
     elif kind == "prompt":
         url = public(still_to_video(generate_image(value[:2000]), seconds))
+    elif kind == "image" and value.startswith("mqtt:"):
+        url = public(still_to_video(Image.open(io.BytesIO(snapshot(value[5:])[0])), seconds))
     elif kind == "image":
         url = public(still_to_video(fetch_image(value), seconds))
     elif urlsplit(check_url(value)).path.lower().endswith((".mp4", ".m3u8")):
@@ -551,7 +715,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if url.path == "/api/preview":
                 card = io.BytesIO()
-                text_card(str(body.get("text", ""))[:3000]).save(card, "PNG")
+                if body.get("html"):
+                    html_card(str(body["html"])[:100_000]).save(card, "PNG")
+                else:
+                    text_card(str(body.get("text", ""))[:3000]).save(card, "PNG")
                 self.reply(200, card.getvalue(), "image/png")
             elif url.path == "/api/show":
                 self.reply(200, show(body))
@@ -601,4 +768,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     MEDIA.mkdir(parents=True, exist_ok=True)
+    if MQTT_HOST and MQTT_IMAGE_TOPICS:
+        threading.Thread(target=mqtt_listen, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
