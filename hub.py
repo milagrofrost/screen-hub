@@ -24,7 +24,10 @@ TVS = dict(item.split("=", 1) for item in os.environ["TVS"].split(","))
 APP_ID = os.environ.get("ROKU_APP_ID", "782875")  # Media Assistant
 MEDIA = Path(os.environ.get("MEDIA_DIR", "/media-cache"))
 PAGE = (Path(__file__).parent / "page.html").read_bytes()
-SIZE = (1280, 720)
+# Cards and pictures are drawn at this size; the layout itself is designed at 1280x720 and scaled (SCALE).
+# Videos stay at 720p (see transcode).
+SIZE = tuple(int(n) for n in os.environ.get("RENDER_SIZE", "1280x720").split("x"))
+SCALE = SIZE[0] / 1280
 MAX_UPLOAD = 500 * 1024 * 1024
 MAX_IMAGE = 30 * 1024 * 1024
 KEY_FILE = Path(os.environ.get("OPENAI_KEY_FILE", "/secrets/openai/api-key"))
@@ -181,12 +184,12 @@ def layout(draw, blocks, size, width):
 
 
 def text_card(text):
-    """Draw markdown as large as fits on a 720p card."""
+    """Draw markdown as large as fits on the card."""
     image = Image.new("RGB", SIZE, (18, 24, 38))
     draw = ImageDraw.Draw(image)
-    width, height = SIZE[0] - 140, SIZE[1] - 80
+    width, height = SIZE[0] - round(140 * SCALE), SIZE[1] - round(80 * SCALE)
     blocks = parse_markdown(text)
-    for size in range(120, 17, -4):
+    for size in range(round(120 * SCALE), round(17 * SCALE), -round(4 * SCALE)):
         rows, fits = layout(draw, blocks, size, width)
         total = sum(row[5] for row in rows)
         if fits and total <= height:
@@ -202,8 +205,8 @@ def text_card(text):
     for kind, marker, font, row, used, tall in rows:
         x = (SIZE[0] - used) / 2 if centred else left
         if kind == "rule":
-            draw.line((70, y + tall / 2, SIZE[0] - 70, y + tall / 2),
-                      fill=(110, 125, 150), width=3)
+            draw.line((70 * SCALE, y + tall / 2, SIZE[0] - 70 * SCALE, y + tall / 2),
+                      fill=(110, 125, 150), width=round(3 * SCALE))
         elif kind == "item":
             x += size * 1.3
             if marker == "\u2022":  # the built-in font has no bullet, so draw one
@@ -215,7 +218,7 @@ def text_card(text):
             draw.rectangle((x, y, x + size * 0.15, y + tall), fill=(150, 200, 255))
             x += size * 0.8
         elif kind == "pre":
-            draw.rectangle((left - 12, y, left + width + 12, y + tall), fill=(8, 11, 18))
+            draw.rectangle((left - 12 * SCALE, y, left + width + 12 * SCALE, y + tall), fill=(8, 11, 18))
         for token, style, offset, stroke in row:
             colour = COLOURS[style]
             draw.text((x + offset, y), token, font=font, fill=colour,
@@ -369,7 +372,7 @@ img { max-width: 100%; height: auto; border-radius: 10px; display: block; margin
 
 def render_html(page):
     request = urllib.request.Request(
-        f"{RENDER_URL}/render", data=json.dumps({"html": page, "width": SIZE[0], "height": SIZE[1]}).encode(),
+        f"{RENDER_URL}/render", data=json.dumps({"html": page, "width": 1280, "height": 720, "scale": SCALE}).encode(),
         headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
@@ -381,7 +384,7 @@ def render_html(page):
 
 
 def html_card(html):
-    """Draw HTML as large as fits on a 720p card."""
+    """Draw HTML as large as fits on the card (the page is laid out at 1280x720 CSS pixels)."""
     body = inline_pictures(html)
     for size in range(64, 17, -4):
         image = render_html(HTML_PAGE.replace("__SIZE__", str(size)).replace("__BODY__", body))

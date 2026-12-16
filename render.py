@@ -1,7 +1,8 @@
 """Renders an HTML page to a PNG for Screen Hub. Runs in its own container next to the hub.
 
-POST /render {"html": "...", "width": 1280, "height": 720} -> image/png of the whole page
-(taller than `height` when the page does not fit, which is how the hub knows to shrink the text).
+POST /render {"html": "...", "width": 1280, "height": 720, "scale": 1.5} -> image/png of the whole page,
+`scale` times larger than the layout size (1.5 gives 1920x1080 from a 1280x720 page). The picture is
+taller than height * scale when the page does not fit, which is how the hub knows to shrink the text.
 
 Locked down on purpose, because the hub it serves has no login:
   * listens on 127.0.0.1 only; containers in a pod share localhost, nothing else can reach it
@@ -50,7 +51,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             width = max(200, min(int(body.get("width", 1280)), MAX_SIDE))
             height = max(200, min(int(body.get("height", 720)), MAX_SIDE))
-            context = self.browser.new_context(viewport={"width": width, "height": height},
+            scale = max(1.0, min(float(body.get("scale", 1)), 3.0))
+            context = self.browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=scale,
                                                java_script_enabled=False, accept_downloads=False)
             try:
                 context.route("**/*", only_data)

@@ -16,7 +16,7 @@ and code. Tables and emoji are not supported there.
 
 `html` is drawn by a headless Chromium in a second container of the same pod, so tables, pictures,
 emoji and two-column layouts work. A bare `<table>` or `<ul>` already looks right (dark card, large
-text, shrunk until it fits 1280x720); your own `<style>` and inline styles are allowed. Scripts and
+text, shrunk until it fits; the page is laid out at 1280x720 and drawn at `RENDER_SIZE`, 1920x1080 here); your own `<style>` and inline styles are allowed. Scripts and
 every network request are blocked. `<img src>` can be a link, a `data:` picture or `mqtt:<topic>`: the
 latest message on that MQTT topic (a JPEG or PNG, raw or base64), for example a camera snapshot. Only
 topics listed in `MQTT_IMAGE_TOPICS` are read. The broker has no login, so neither does the hub.
