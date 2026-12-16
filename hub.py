@@ -677,9 +677,12 @@ BUS_SPEED_UNIT = os.environ.get("BUS_SPEED_UNIT", "mph")  # what `speed` in bus/
 BUS_GONE = 15 * 60  # no position for this long: "not on the map yet"
 BUS_LATE = 3 * 60   # no new position for this long: warn
 LEVELS = (16, 15, 14, 13, 12, 11)  # map zoom levels, closest first (15 and 14 are fetched ahead of time)
-# A routing service (OSRM API) draws the road from the bus to the stop. Once per bus position, never per
-# frame. It is sent the bus's and the stop's coordinates. Empty turns it off.
-ROUTE_URL = os.environ.get("ROUTE_URL", "https://router.project-osrm.org").rstrip("/")
+# The planned bus route arrives over MQTT (bus/route). Only when that is missing, a routing service (OSRM API)
+# can draw the road instead: once per bus position, never per frame. It is sent the bus's and the stop's
+# coordinates, so it is off unless ROUTE_URL is set.
+ROUTE_FRESH = 180  # seconds a bus/route message stays usable
+ETA_FRESH = 300    # the same for bus/eta
+ROUTE_URL = os.environ.get("ROUTE_URL", "").rstrip("/")  # empty (the default): nothing leaves the house
 ROUTE_AGENT = "ScreenHub/1.0 (+https://github.com/milagrofrost/screen-hub; home TV card)"
 streams, streams_lock = {}, threading.Lock()
 
@@ -738,7 +741,8 @@ class Bus:
     def __init__(self):
         self.lock = threading.Lock()
         self.trail, self.eta, self.number = [], None, ""
-        self.route, self.routing, self.route_try = None, False, 0  # the road to the stop, as last fetched
+        self.route, self.routing, self.route_try = None, False, 0  # the road to the stop, as last fetched (ROUTE_URL)
+        self.planned = None  # the planned bus route from bus/route
         self.stop = None  # (lat, lon): from bus/stop (retained) or BUS_STOP (a Secret), never committed
         self.set_stop(os.environ.get("BUS_STOP", ""))
 
@@ -763,7 +767,16 @@ class Bus:
                 if topic == "bus/stop":
                     self.set_stop(data)
                 elif topic == "bus/eta":
-                    self.eta = (float(data["minutes"]), str(data.get("arrives", "")), now)
+                    self.eta = {"min": float(data["minutes"]), "arrives": str(data.get("arrives", "")),
+                                "state": str(data.get("state") or "driving"), "t": message_time(data, now)}
+                elif topic == "bus/route":
+                    coords = [(float(a), float(b)) for a, b in data["coords"][:5000]]
+                    if len(coords) < 2:
+                        raise ValueError("a route needs two points")
+                    step = max(1, len(coords) // 600)  # about 600 points is plenty to draw
+                    self.planned = {"coords": coords[::step] + ([coords[-1]] if (len(coords) - 1) % step else []),
+                                    "dist": float(data["dist_m"]), "dur": float(data.get("dur_s") or 0),
+                                    "t": message_time(data, now), "kind": "bus route"}
                 elif topic == "bus/mine":
                     when = parse_time(data.get("time")) or now
                     point = {"lat": float(data["lat"]), "lon": float(data["lon"]), "t": when,
@@ -777,12 +790,16 @@ class Bus:
             print(f"live: ignored a message on {topic}: {error!r}", flush=True)
             return
         if fresh and background and ROUTE_URL:  # one request per bus update, off the MQTT thread
-            threading.Thread(target=self.fetch_route, daemon=True).start()
+            threading.Thread(target=self.fetch_route, args=(5,), daemon=True).start()
 
-    def fetch_route(self):
-        """Ask the routing service for the road from the bus's latest position to the stop. On any failure the
-        card keeps drawing the trail. Returns True if a route was stored."""
+    def fetch_route(self, wait=0):
+        """Ask the routing service for the road from the bus's latest position to the stop, unless a planned
+        route has arrived (after `wait` seconds, so bus/route can follow bus/mine). On any failure the card
+        keeps drawing the trail. Returns True if a route was stored."""
+        time.sleep(wait)
         with self.lock:
+            if self.planned and time.time() - self.planned["t"] < ROUTE_FRESH:
+                return False
             if not (ROUTE_URL and self.stop and self.trail) or self.routing or time.time() - self.route_try < 20:
                 return False
             self.routing, self.route_try = True, time.time()
@@ -796,7 +813,7 @@ class Bus:
             found = data["routes"][0]
             line = [(lat, lon) for lon, lat in found["geometry"]["coordinates"][:5000]]
             route = {"coords": [(last["lat"], last["lon"])] + line + [stop], "dist": float(found["distance"]),
-                     "dur": float(found["duration"]), "t": last["t"], "from": (last["lat"], last["lon"])}
+                     "dur": float(found["duration"]), "t": last["t"], "from": (last["lat"], last["lon"]), "kind": "road"}
         except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
             print(f"live: no route this time: {error!r}", flush=True)
             route = None
@@ -812,46 +829,59 @@ class Bus:
         return haversine(self.stop, (point["lat"], point["lon"])) if self.stop else None
 
     def status(self, now):
-        """Everything the card shows: state (none, coming, here, passed), distance, age, ETA."""
+        """Everything the card shows: state (none, waiting, coming, here, passed), distance, age, ETA."""
         with self.lock:
-            trail, eta, stop, number, route = list(self.trail), self.eta, self.stop, self.number, self.route
+            trail, eta, stop, number, route, planned = (list(self.trail), self.eta, self.stop, self.number,
+                                                        self.route, self.planned)
         info = {"state": "none", "stop": stop, "trail": trail, "number": number, "bus": None,
                 "distance": None, "age": None, "minutes": None, "arrives": None, "est": False,
-                "route": None, "route_dist": None}
-        if not trail or now - trail[-1]["t"] > BUS_GONE:
+                "route": None, "route_dist": None, "route_kind": None}
+        eta_seconds = None
+        if eta and now - eta["t"] < ETA_FRESH:  # a published ETA (from the timetable and the bus), counted down
+            eta_seconds = max(0, eta["min"] * 60 - (now - eta["t"]))
+            at = re.fullmatch(r"(\d{1,2}):(\d\d)", eta["arrives"].strip())
+            info["arrives"] = (clock(datetime.now().replace(hour=int(at[1]) % 24, minute=int(at[2])).timestamp())
+                               if at else (eta["arrives"] or clock(now + eta_seconds)))
+            info["minutes"] = int(eta_seconds // 60 + (eta_seconds % 60 >= 30))
+        else:
+            eta = None
+        live = bool(trail) and now - trail[-1]["t"] <= BUS_GONE
+        if live:
+            last = trail[-1]
+            info.update(bus=last, age=max(0, now - last["t"]), state="coming")
+        if eta and eta["state"] == "waiting":  # the run has not started: the time is the timetable's
+            info["state"] = "waiting"
             return info
-        last = trail[-1]
+        if not live:
+            info["state"] = "here" if eta and eta["state"] == "at_stop" else "none"
+            info["minutes"] = info["arrives"] = None
+            return info
         dists = [self.distance(p) for p in trail]
         d = dists[-1]
         known = [x for x in dists if x is not None]
-        info.update(bus=last, age=max(0, now - last["t"]), distance=d, state="coming")
-        if route and last["t"] - 150 <= route["t"] <= last["t"]:  # a route from this or the previous position
+        info["distance"] = d
+        if planned and now - planned["t"] < ROUTE_FRESH:  # the planned route, from the bus's position
+            info.update(route=planned, route_dist=planned["dist"], route_kind="bus route")
+            route = planned
+        elif route and last["t"] - 150 <= route["t"] <= last["t"]:  # a fetched road from this or the previous position
             left = max(0.0, route["dist"] - (0 if route["t"] == last["t"] else
                                              haversine(route["from"], (last["lat"], last["lon"]))))
-            info["route"] = route
-            info["route_dist"] = left
+            info.update(route=route, route_dist=left, route_kind="road")
             route = dict(route, dur=route["dur"] * left / max(route["dist"], 1), dist=left)
         else:
             route = None
         if d is not None and known and min(known) < 250 and d > min(known) + 150:
             info["state"] = "passed"  # it came close, then moved away
-        elif d is not None and d < 80:
+            info["minutes"] = info["arrives"] = None
+        elif (eta and eta["state"] == "at_stop") or (d is not None and d < 80):
             info["state"] = "here"
-        elif d is not None:
-            seconds = None
-            if eta and now - eta[2] < 300:  # a published ETA, counted down since it arrived
-                seconds = max(0, eta[0] * 60 - (now - eta[2]))
-                at = re.fullmatch(r"(\d{1,2}):(\d\d)", eta[1].strip())
-                info["arrives"] = (clock(datetime.now().replace(hour=int(at[1]) % 24, minute=int(at[2])).timestamp())
-                                   if at else (eta[1] or None))
-            else:
-                seconds = self.estimate(trail, dists, d, route)
-                info["est"] = seconds is not None
-                if seconds is not None:
-                    seconds = max(0, seconds - info["age"])
+        elif eta is None and d is not None:
+            seconds = self.estimate(trail, dists, d, route)
+            info["est"] = seconds is not None
             if seconds is not None:
+                seconds = max(0, seconds - info["age"])
                 info["minutes"] = int(seconds // 60 + (seconds % 60 >= 30))
-                info["arrives"] = info["arrives"] or clock(now + seconds)
+                info["arrives"] = clock(now + seconds)
         return info
 
     @staticmethod
@@ -877,6 +907,12 @@ class Bus:
 
 
 BUS = Bus()
+
+
+def message_time(data, now):
+    """When a message was made: its epoch `time` if it has one (a retained message can be old), else now."""
+    when = data.get("time")
+    return min(float(when), now) if isinstance(when, (int, float)) and when > 1e9 else now
 
 
 def live_message(topic, raw):
@@ -972,9 +1008,14 @@ def bus_lines(info):
     if info["state"] == "none":
         return ("Bus not on the map yet",
                 "Waiting for the bus to report" + ("" if info["stop"] else " - stop location not set"), False)
-    parts = ([f"{far(info['route_dist'])} by road"] if info["route_dist"] is not None else
+    if info["state"] == "waiting":
+        due = "Due now" if info["minutes"] < 1 else f"Due {info['arrives']} - in {info['minutes']} min"
+        return due, f"{where} has not started its run - timetable time", False
+    parts = ([f"{far(info['route_dist'])} {'by bus route' if info['route_kind'] == 'bus route' else 'by road'}"]
+             if info["route_dist"] is not None else
              [] if info["distance"] is None else [f"{far(info['distance'])} from your stop"])
-    parts.append(("no update for " + ago(info["age"]).replace(" ago", "") if late else "updated " + ago(info["age"])))
+    if info["age"] is not None:
+        parts.append("no update for " + ago(info["age"]).replace(" ago", "") if late else "updated " + ago(info["age"]))
     if info["state"] == "passed":
         return "Bus has passed", " - ".join([where] + parts), late
     if info["state"] == "here":
@@ -1121,7 +1162,7 @@ def jpeg(image):
 
 
 def live_preview(body):
-    """The live card as a picture. With `sample` ({"stop", "bus", "points", "eta", "now", "tiles"}) it draws made-up
+    """The live card as a picture. With `sample` ({"stop", "bus", "points", "eta", "planned", "now", "tiles"}) it draws made-up
     data instead of what MQTT said, so it can be tried with no bus and no TV."""
     if body["live"] != "bus":
         raise Problem("Unknown live card")
@@ -1134,6 +1175,8 @@ def live_preview(body):
     bus.set_stop(sample.get("stop") or "")
     for point in sample.get("points", []):
         bus.update("bus/mine", json.dumps({"bus": sample.get("bus", "12"), **point}), now, background=False)
+    if sample.get("planned"):  # a bus/route message: {"coords": [[lat, lon], ...], "dist_m": metres, "dur_s": seconds}
+        bus.update("bus/route", json.dumps(sample["planned"]), now)
     if sample.get("route") and bus.trail:  # a made-up road: {"coords": [[lat, lon], ...], "dist": m, "dur": s}
         given = sample["route"]
         bus.route = {"coords": [tuple(c) for c in given["coords"]], "dist": float(given["dist"]), "dur": float(given["dur"]),

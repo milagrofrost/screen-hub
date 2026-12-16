@@ -79,9 +79,10 @@ spec:
             - name: MQTT_IMAGE_TOPICS
               value: ""
             # Live cards (`{"live": "bus"}`): the topics they read. bus/mine is published by bus-sync,
-            # bus/eta is optional (the hub estimates without it), bus/stop is the stop's {"lat":..,"lon":..}.
+            # bus/eta, bus/route and bus/stop come from bus-sync too (all optional: the hub estimates without
+            # eta, and draws no road without route). bus/stop is the stop's {"lat":..,"lon":..}.
             - name: LIVE_TOPICS
-              value: bus/mine,bus/eta,bus/stop
+              value: bus/mine,bus/eta,bus/route,bus/stop
             # The stop is NOT in this repo. Either publish it once as a retained message:
             #   mosquitto_pub -r -t bus/stop -m '{"lat":0.0,"lon":0.0}'
             # or make a Secret by hand (see README); the secret is optional, the pod starts without it.
@@ -92,11 +93,11 @@ spec:
             # too few positions to measure the bus's pace.
             - name: BUS_SPEED_UNIT
               value: mph
-            # Road route from the bus to the stop (OSRM API), fetched once per bus position. It is sent the
-            # bus's and the stop's coordinates: the public demo below means a third party sees the stop.
-            # Point it at your own OSRM, or set "" to turn routing off.
+            # Fallback road route (OSRM API) used only when no fresh bus/route arrives. Empty (off) keeps
+            # everything in the house; a URL means the bus's and the stop's coordinates are sent there once a
+            # minute (for example https://router.project-osrm.org, a public demo, or your own OSRM).
             - name: ROUTE_URL
-              value: https://router.project-osrm.org
+              value: ""
             - name: LIVE_SIZE
               value: 1280x720
             - name: LIVE_MAX_MINUTES
