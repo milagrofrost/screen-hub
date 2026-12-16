@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import math
 import os
 import re
 import socket
@@ -13,11 +14,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
 PUBLIC_URL = os.environ["PUBLIC_URL"].rstrip("/")  # how the TVs reach this hub
 TVS = dict(item.split("=", 1) for item in os.environ["TVS"].split(","))
@@ -59,7 +61,7 @@ def new_file(suffix):
 
 def clean():
     for path in MEDIA.iterdir():
-        if time.time() - path.stat().st_mtime > 6 * 3600:
+        if path.is_file() and time.time() - path.stat().st_mtime > 6 * 3600:
             path.unlink(missing_ok=True)
 
 
@@ -246,7 +248,8 @@ snapshots = {}  # MQTT topic -> latest message (a picture, raw or base64)
 
 
 def mqtt_listen():
-    """Keep the latest message of each topic in MQTT_IMAGE_TOPICS (retained ones arrive at once).
+    """Keep the latest message of each topic in MQTT_IMAGE_TOPICS, and pass LIVE_TOPICS messages to the live
+    cards (retained ones arrive at once).
     The broker has no login, so this connects without one. Reconnects by itself."""
     def enc(text):
         raw = text.encode()
@@ -266,7 +269,7 @@ def mqtt_listen():
                 sock.settimeout(30)
                 hello = enc("MQTT") + bytes([4, 2]) + struct.pack(">H", 60) + enc("screenhub-" + uuid.uuid4().hex[:8])
                 sock.sendall(b"\x10" + size(len(hello)) + hello)
-                subs = struct.pack(">H", 1) + b"".join(enc(topic) + b"\x00" for topic in MQTT_IMAGE_TOPICS)
+                subs = struct.pack(">H", 1) + b"".join(enc(topic) + b"\x00" for topic in dict.fromkeys(MQTT_IMAGE_TOPICS + LIVE_TOPICS))
                 sock.sendall(b"\x82" + size(len(subs)) + subs)
                 buf, skip = bytearray(), 0
                 while True:
@@ -303,7 +306,11 @@ def mqtt_listen():
                         if first >> 4 == 3:  # PUBLISH
                             at = 2 + struct.unpack(">H", body[:2])[0]
                             topic = body[2:at].decode(errors="replace")
-                            snapshots[topic] = body[at + (2 if (first >> 1) & 3 else 0):]
+                            payload = body[at + (2 if (first >> 1) & 3 else 0):]
+                            if topic in MQTT_IMAGE_TOPICS:
+                                snapshots[topic] = payload
+                            if topic in LIVE_TOPICS:
+                                live_message(topic, payload)
         except OSError as error:
             print(f"MQTT: {error}; trying again in 15 s", flush=True)
             time.sleep(15)
@@ -616,11 +623,17 @@ def play(names, url, title, announce_seconds=None, only_if_idle=False):
 def show(body):
     names = targets(body.get("tv", ""))
     seconds = max(5, min(int(body.get("seconds") or 60), 7200))
-    kinds = [k for k in ("text", "html", "image", "video", "prompt", "say")
+    kinds = [k for k in ("text", "html", "image", "video", "prompt", "say", "live")
              if body.get(k)]
     if len(kinds) != 1:
-        raise Problem("Send exactly one of: text, image, video, prompt, say")
+        raise Problem("Send exactly one of: text, html, image, video, prompt, say, live")
     kind, value = kinds[0], str(body[kinds[0]])
+    if kind == "live":  # one shared stream; TVs that take it are remembered so it can stop later
+        stream = start_live(value, body.get("seconds"))
+        results = play(names, stream.url, body.get("title") or f"Screen Hub {value}", None,
+                       bool(body.get("only_if_idle")))
+        live_join(stream, [name for name, result in results.items() if result == "sent"])
+        return results
     announce = None  # set for spoken messages, which get a volume boost
     if kind == "text":
         url = public(still_to_video(text_card(value[:3000]), seconds))
@@ -644,6 +657,654 @@ def show(body):
                 bool(body.get("only_if_idle")))
 
 
+# ---------------------------------------------------------------- Live streams (the bus card)
+#
+# `{"live": "bus"}` keeps ONE HLS stream per live card. The TVs are pointed at it once; a renderer thread
+# redraws the picture behind it whenever the data changes and ffmpeg repeats the last frame, so nothing is
+# re-sent to a TV while it updates. It stops when no TV needs it, or after LIVE_MAX_MINUTES.
+
+LIVE_TOPICS = [t for t in os.environ.get("LIVE_TOPICS", "").split(",") if t]  # MQTT topics the live cards read
+LIVE_SIZE = tuple(int(n) for n in os.environ.get("LIVE_SIZE", "1280x720").split("x"))
+LIVE_SCALE = LIVE_SIZE[0] / 1280
+LIVE_FPS = max(1, min(int(os.environ.get("LIVE_FPS", "2")), 10))
+LIVE_MAX = int(os.environ.get("LIVE_MAX_MINUTES", "40")) * 60
+LIVE_DIR = MEDIA / "live"
+TILE_DIR = MEDIA / "tiles"
+TILE_URL = os.environ.get("TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+TILE_AGENT = "ScreenHub/1.0 (+https://github.com/milagrofrost/screen-hub; home TV card)"
+SPEED_UNITS = {"mps": 1.0, "mph": 0.44704, "kmh": 0.277778, "knots": 0.514444}
+BUS_SPEED_UNIT = os.environ.get("BUS_SPEED_UNIT", "mph")  # what `speed` in bus/mine means (only a fallback is built on it)
+BUS_GONE = 15 * 60  # no position for this long: "not on the map yet"
+BUS_LATE = 3 * 60   # no new position for this long: warn
+LEVELS = (16, 15, 14, 13)  # map zoom levels, closest first (the first two or three are drawn ahead of time)
+# A routing service (OSRM API) draws the road from the bus to the stop. Once per bus position, never per
+# frame. It is sent the bus's and the stop's coordinates. Empty turns it off.
+ROUTE_URL = os.environ.get("ROUTE_URL", "https://router.project-osrm.org").rstrip("/")
+ROUTE_AGENT = "ScreenHub/1.0 (+https://github.com/milagrofrost/screen-hub; home TV card)"
+streams, streams_lock = {}, threading.Lock()
+
+
+def haversine(a, b):
+    """Metres between two (lat, lon) points."""
+    p1, p2 = math.radians(a[0]), math.radians(b[0])
+    h = (math.sin((p2 - p1) / 2) ** 2
+         + math.cos(p1) * math.cos(p2) * math.sin(math.radians(b[1] - a[1]) / 2) ** 2)
+    return 12742000 * math.asin(math.sqrt(h))
+
+
+def bearing(a, b):
+    p1, p2, dl = math.radians(a[0]), math.radians(b[0]), math.radians(b[1] - a[1])
+    return math.degrees(math.atan2(math.sin(dl) * math.cos(p2),
+                                   math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl))) % 360
+
+
+def world_px(lat, lon, z):
+    """Position on the whole-world map at zoom z (256 px tiles, Web Mercator)."""
+    n = 256 * 2 ** z
+    s = math.sin(math.radians(max(-85.05, min(85.05, lat))))
+    return (lon + 180) / 360 * n, (0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi)) * n
+
+
+def parse_time(text):
+    try:
+        moment = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def clock(moment):
+    return datetime.fromtimestamp(moment).strftime("%I:%M %p").lstrip("0")
+
+
+def ago(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 15:
+        return "just now"
+    if seconds < 60:
+        return f"{seconds // 10 * 10} s ago"
+    return f"{seconds // 60} min ago"
+
+
+def far(metres):
+    if metres < 160:
+        return f"{round(metres * 3.281 / 10) * 10} ft"
+    return f"{metres / 1609.34:.1f} mi"
+
+
+class Bus:
+    """What MQTT says about the bus: its recent positions, the stop and, if published, an ETA."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.trail, self.eta, self.number = [], None, ""
+        self.route, self.routing, self.route_try = None, False, 0  # the road to the stop, as last fetched
+        self.stop = None  # (lat, lon): from bus/stop (retained) or BUS_STOP (a Secret), never committed
+        self.set_stop(os.environ.get("BUS_STOP", ""))
+
+    def set_stop(self, value):
+        try:
+            if isinstance(value, str):
+                value = value.split(",")
+                lat, lon = float(value[0]), float(value[1])
+            else:
+                lat, lon = float(value["lat"]), float(value["lon"])
+            if -90 <= lat <= 90 and -180 <= lon <= 180:
+                self.stop = (lat, lon)
+        except (ValueError, KeyError, TypeError, IndexError):
+            pass
+
+    def update(self, topic, raw, now=None, background=True):
+        """Take one MQTT message. Bad messages are ignored."""
+        now, fresh = now or time.time(), False
+        try:
+            data = json.loads(raw)
+            with self.lock:
+                if topic == "bus/stop":
+                    self.set_stop(data)
+                elif topic == "bus/eta":
+                    self.eta = (float(data["minutes"]), str(data.get("arrives", "")), now)
+                elif topic == "bus/mine":
+                    when = parse_time(data.get("time")) or now
+                    point = {"lat": float(data["lat"]), "lon": float(data["lon"]), "t": when,
+                             "speed": data.get("speed"), "heading": data.get("heading"),
+                             "dist": data.get("distance_m")}
+                    self.number = str(data.get("bus") or self.number)[:12]
+                    if not (self.trail and self.trail[-1]["t"] == when):  # a retained message comes again on reconnect
+                        self.trail = [p for p in self.trail if p["t"] > when - 2700][-120:] + [point]
+                        fresh = True
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            print(f"live: ignored a message on {topic}: {error!r}", flush=True)
+            return
+        if fresh and background and ROUTE_URL:  # one request per bus update, off the MQTT thread
+            threading.Thread(target=self.fetch_route, daemon=True).start()
+
+    def fetch_route(self):
+        """Ask the routing service for the road from the bus's latest position to the stop. On any failure the
+        card keeps drawing the trail. Returns True if a route was stored."""
+        with self.lock:
+            if not (ROUTE_URL and self.stop and self.trail) or self.routing or time.time() - self.route_try < 20:
+                return False
+            self.routing, self.route_try = True, time.time()
+            last, stop = self.trail[-1], self.stop
+        try:
+            url = (f"{ROUTE_URL}/route/v1/driving/{last['lon']:.6f},{last['lat']:.6f};{stop[1]:.6f},{stop[0]:.6f}"
+                   "?overview=full&geometries=geojson")
+            request = urllib.request.Request(url, headers={"User-Agent": ROUTE_AGENT})
+            with urllib.request.urlopen(request, timeout=6) as response:
+                data = json.loads(response.read(2 << 20))
+            found = data["routes"][0]
+            line = [(lat, lon) for lon, lat in found["geometry"]["coordinates"][:5000]]
+            route = {"coords": [(last["lat"], last["lon"])] + line + [stop], "dist": float(found["distance"]),
+                     "dur": float(found["duration"]), "t": last["t"], "from": (last["lat"], last["lon"])}
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+            print(f"live: no route this time: {error!r}", flush=True)
+            route = None
+        with self.lock:
+            self.routing = False
+            if route:
+                self.route = route
+        return bool(route)
+
+    def distance(self, point):
+        if isinstance(point["dist"], (int, float)):
+            return float(point["dist"])
+        return haversine(self.stop, (point["lat"], point["lon"])) if self.stop else None
+
+    def status(self, now):
+        """Everything the card shows: state (none, coming, here, passed), distance, age, ETA."""
+        with self.lock:
+            trail, eta, stop, number, route = list(self.trail), self.eta, self.stop, self.number, self.route
+        info = {"state": "none", "stop": stop, "trail": trail, "number": number, "bus": None,
+                "distance": None, "age": None, "minutes": None, "arrives": None, "est": False,
+                "route": None, "route_dist": None}
+        if not trail or now - trail[-1]["t"] > BUS_GONE:
+            return info
+        last = trail[-1]
+        dists = [self.distance(p) for p in trail]
+        d = dists[-1]
+        known = [x for x in dists if x is not None]
+        info.update(bus=last, age=max(0, now - last["t"]), distance=d, state="coming")
+        if route and last["t"] - 150 <= route["t"] <= last["t"]:  # a route from this or the previous position
+            left = max(0.0, route["dist"] - (0 if route["t"] == last["t"] else
+                                             haversine(route["from"], (last["lat"], last["lon"]))))
+            info["route"] = route
+            info["route_dist"] = left
+            route = dict(route, dur=route["dur"] * left / max(route["dist"], 1), dist=left)
+        else:
+            route = None
+        if d is not None and known and min(known) < 250 and d > min(known) + 150:
+            info["state"] = "passed"  # it came close, then moved away
+        elif d is not None and d < 80:
+            info["state"] = "here"
+        elif d is not None:
+            seconds = None
+            if eta and now - eta[2] < 300:  # a published ETA, counted down since it arrived
+                seconds = max(0, eta[0] * 60 - (now - eta[2]))
+                at = re.fullmatch(r"(\d{1,2}):(\d\d)", eta[1].strip())
+                info["arrives"] = (clock(datetime.now().replace(hour=int(at[1]) % 24, minute=int(at[2])).timestamp())
+                                   if at else (eta[1] or None))
+            else:
+                seconds = self.estimate(trail, dists, d, route)
+                info["est"] = seconds is not None
+                if seconds is not None:
+                    seconds = max(0, seconds - info["age"])
+            if seconds is not None:
+                info["minutes"] = int(seconds // 60 + (seconds % 60 >= 30))
+                info["arrives"] = info["arrives"] or clock(now + seconds)
+        return info
+
+    @staticmethod
+    def estimate(trail, dists, d, route=None):
+        """Seconds to the stop. With a route: the road distance at the bus's recent pace, kept between 0.7x and
+        3x the router's drive time. Without: how fast the bus closed in over the last 5 minutes, else `speed`."""
+        if route:
+            recent = [p for p in trail if p["t"] >= trail[-1]["t"] - 300]
+            span = recent[-1]["t"] - recent[0]["t"]
+            moved = sum(haversine((a["lat"], a["lon"]), (b["lat"], b["lon"])) for a, b in zip(recent, recent[1:]))
+            pace = moved / span if span >= 60 and moved / span > 1 else None
+            seconds = route["dist"] / pace if pace else route["dur"] * 1.3  # a bus is slower than a car
+            return min(max(seconds, route["dur"] * 0.7), route["dur"] * 3 + 60)
+        pairs = [(p["t"], x) for p, x in zip(trail, dists) if x is not None and p["t"] >= trail[-1]["t"] - 300]
+        if len(pairs) >= 2 and pairs[-1][0] - pairs[0][0] >= 60:
+            rate = (pairs[0][1] - pairs[-1][1]) / (pairs[-1][0] - pairs[0][0])
+            if rate > 0.5:
+                return d / rate
+        speed = trail[-1]["speed"]
+        if isinstance(speed, (int, float)) and speed * SPEED_UNITS.get(BUS_SPEED_UNIT, 0.44704) > 1:
+            return d / (speed * SPEED_UNITS.get(BUS_SPEED_UNIT, 0.44704))
+        return None
+
+
+BUS = Bus()
+
+
+def live_message(topic, raw):
+    """Called by mqtt_listen for every message on a LIVE_TOPICS topic."""
+    BUS.update(topic, raw)
+
+
+class Tiles:
+    """OpenStreetMap tiles around the stop, stitched once per zoom level. Tiles are kept on disk and fetched
+    one at a time, politely, never per frame; with no tiles the card is drawn on a plain background."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.done, self.busy, self.retry_at = {}, set(), 0
+
+    def tile(self, z, x, y):
+        path = TILE_DIR / f"{z}-{x}-{y}.png"
+        try:
+            if time.time() - path.stat().st_mtime < 7 * 86400:
+                return Image.open(path).convert("RGB")
+        except OSError:
+            pass
+        request = urllib.request.Request(TILE_URL.format(z=z, x=x, y=y), headers={"User-Agent": TILE_AGENT})
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                data = response.read(1 << 20)
+            image = Image.open(io.BytesIO(data)).convert("RGB")
+        except (OSError, ValueError):
+            return None
+        TILE_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        time.sleep(0.15)
+        return image
+
+    def build(self, center, z):
+        sx, sy = world_px(*center, z)
+        x0, x1 = math.floor((sx - 770) / 256), math.floor((sx + 770) / 256)  # enough for the widest view shift
+        y0, y1 = math.floor((sy - 370) / 256), math.floor((sy + 570) / 256)
+        canvas = Image.new("RGB", ((x1 - x0 + 1) * 256, (y1 - y0 + 1) * 256), (28, 36, 52))
+        got = total = 0
+        for ty in range(y0, y1 + 1):
+            for tx in range(x0, x1 + 1):
+                if 0 <= ty < 2 ** z:
+                    total += 1
+                    if image := self.tile(z, tx % 2 ** z, ty):
+                        canvas.paste(image, ((tx - x0) * 256, (ty - y0) * 256))
+                        got += 1
+        if got < total * 0.8:  # most tiles failed: draw without a map, and try again later
+            self.retry_at = time.time() + 300
+            return None
+        # Dim it a little so the markers and the white text stand out on a TV
+        canvas = ImageEnhance.Brightness(ImageEnhance.Color(canvas).enhance(0.75)).enhance(0.72)
+        return canvas, x0 * 256, y0 * 256
+
+    def get(self, center, z, wait=False):
+        """(image, left, top) of the map at zoom z, or None while it is not ready."""
+        key = (z, round(center[0], 4), round(center[1], 4))
+        with self.lock:
+            if key in self.done:
+                return self.done[key]
+            if time.time() < self.retry_at or key in self.busy:
+                return None
+            self.busy.add(key)
+        if not wait:
+            threading.Thread(target=self._fetch, args=(key, center, z), daemon=True).start()
+            return None
+        return self._fetch(key, center, z)
+
+    def _fetch(self, key, center, z):
+        try:
+            result = self.build(center, z)
+        except Exception as error:
+            print(f"live: map failed: {error!r}", flush=True)
+            result = None
+        with self.lock:
+            self.busy.discard(key)
+            if result:
+                self.done[key] = result
+        return result
+
+
+TILES = Tiles()
+
+
+def bus_lines(info):
+    """(big line, small line, late) for the bottom of the card."""
+    late = info["age"] is not None and info["age"] > BUS_LATE
+    where = f"Bus {info['number']}" if info["number"] else "The bus"
+    if info["state"] == "none":
+        return ("Bus not on the map yet",
+                "Waiting for the bus to report" + ("" if info["stop"] else " - stop location not set"), False)
+    parts = ([f"{far(info['route_dist'])} by road"] if info["route_dist"] is not None else
+             [] if info["distance"] is None else [f"{far(info['distance'])} from your stop"])
+    parts.append(("no update for " + ago(info["age"]).replace(" ago", "") if late else "updated " + ago(info["age"])))
+    if info["state"] == "passed":
+        return "Bus has passed", " - ".join([where] + parts), late
+    if info["state"] == "here":
+        return "Bus is at your stop", " - ".join([where] + parts), late
+    if info["minutes"] is None:
+        return f"{where} is on its way", " - ".join(parts), late
+    if info["minutes"] < 1:
+        return "Arriving now", " - ".join([where] + parts), late
+    big = f"Arrives {info['arrives']} - {info['minutes']} min"
+    return big + (" est." if info["est"] else ""), " - ".join([where] + parts), late
+
+
+def choose_view(info, tiles, wait):
+    """Pick the zoom and centre so the stop and bus both fit. Return (z, cx, cy, map, offscreen)."""
+    stop, bus = info["stop"], info["bus"]
+    if not stop:
+        z, (cx, cy) = 15, (world_px(bus["lat"], bus["lon"], 15) if bus else (0, 0))
+        return z, cx, cy, None, False
+    options = []
+    for z in LEVELS:
+        sx, sy = world_px(*stop, z)
+        points = [(sx, sy)] + ([world_px(bus["lat"], bus["lon"], z)] if bus else [])
+        if info["route"]:  # the whole road should be in view
+            line = info["route"]["coords"]
+            points += [world_px(*line[i], z) for i in range(0, len(line), max(1, len(line) // 80))]
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        cx = min(max((min(xs) + max(xs)) / 2, sx - 130), sx + 130)  # how far the map may move off the stop
+        cy = min(max((min(ys) + max(ys)) / 2, sy - 110), sy + 110)
+        if all(abs(px - cx) <= 550 and -170 <= py - cy <= 170 for px, py in points):
+            options.append((z, cx, cy))
+    offscreen = not options
+    if offscreen:
+        options = [(LEVELS[-1], *world_px(*stop, LEVELS[-1]))]
+    for z, cx, cy in options:
+        if found := tiles.get(stop, z, wait):
+            return z, cx, cy, found, offscreen
+    return *options[0], None, offscreen
+
+
+def label(draw, xy, text, size, fill="white", anchor="mm"):
+    draw.text(xy, text, font=ImageFont.load_default(size=max(8, round(size * LIVE_SCALE))), fill=fill,
+              anchor=anchor, stroke_width=max(1, round(3 * LIVE_SCALE)), stroke_fill=(10, 14, 22))
+
+
+def bus_frame(bus, tiles, now, wait=False, last_key=None):
+    """Draw the bus card (laid out at 1280x720, drawn at LIVE_SIZE). Returns (key, picture or None if
+    nothing on it changed since last_key)."""
+    info = bus.status(now)
+    big, small, late = bus_lines(info)
+    here, stop = info["bus"], info["stop"]
+    z, cx, cy, found, offscreen = choose_view(info, tiles, wait)
+    key = (big, small, here and here["t"], z, found is not None, info["route"] and info["route"]["t"])
+    if key == last_key:
+        return key, None
+    S = LIVE_SCALE
+
+    def at(lat, lon):
+        wx, wy = world_px(lat, lon, z)
+        return (wx - cx + 640) * S, (wy - cy + 260) * S
+
+    if found:
+        canvas, left, top = found
+        box = (round(cx - 640 - left), round(cy - 260 - top))
+        base = canvas.crop((box[0], box[1], box[0] + 1280, box[1] + 720))
+        image = base.resize(LIVE_SIZE, Image.LANCZOS) if S != 1 else base
+    else:
+        image = Image.new("RGB", LIVE_SIZE, (22, 30, 46))
+        grid = ImageDraw.Draw(image)
+        for k in range(-8, 16):  # a faint grid, so movement is visible without a map
+            gx, gy = ((k * 100 - cx % 100) + 640) * S, ((k * 100 - cy % 100) + 260) * S
+            grid.line((gx, 0, gx, LIVE_SIZE[1]), fill=(32, 42, 62), width=2)
+            grid.line((0, gy, LIVE_SIZE[0], gy), fill=(32, 42, 62), width=2)
+    draw = ImageDraw.Draw(image)
+
+    if info["route"]:  # the road to the stop: white casing, then blue
+        line = [at(*pt) for pt in info["route"]["coords"]]
+        draw.line(line, fill="white", width=round(14 * S), joint="curve")
+        draw.line(line, fill=(40, 120, 255), width=round(9 * S), joint="curve")
+    trail = [p for p in info["trail"] if p["t"] > now - 1500]
+    for i in range(1, len(trail)):  # older parts fade
+        shade = 90 + 150 * i // len(trail)
+        draw.line((*at(trail[i - 1]["lat"], trail[i - 1]["lon"]), *at(trail[i]["lat"], trail[i]["lon"])),
+                  fill=(shade, round(shade * 0.78), 30), width=round(7 * S))
+    if stop:
+        x, y = at(*stop)
+        r = 20 * S
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=(224, 52, 52), outline="white", width=round(4 * S))
+        draw.ellipse((x - r / 3, y - r / 3, x + r / 3, y + r / 3), fill="white")
+        below = not here or at(here["lat"], here["lon"])[1] < y  # keep the two labels apart
+        label(draw, (x, y + (46 if below else -46) * S), "YOUR STOP", 26)
+    if here:
+        passed = info["state"] == "passed"
+        colour = (160, 160, 170) if passed else (255, 200, 0)
+        x, y = at(here["lat"], here["lon"])
+        inside = 40 * S <= x <= LIVE_SIZE[0] - 40 * S and 40 * S <= y <= 520 * S - 40 * S
+        heading = here["heading"] if isinstance(here["heading"], (int, float)) else (
+            bearing((trail[-2]["lat"], trail[-2]["lon"]), (here["lat"], here["lon"])) if len(trail) > 1 else None)
+        if inside:
+            r = 22 * S
+            if heading is not None:
+                h = math.radians(heading)
+                ux, uy = math.sin(h), -math.cos(h)
+                tip, back = (x + ux * 50 * S, y + uy * 50 * S), 14 * S
+                draw.polygon([tip, (x - uy * back - ux * 0, y + ux * back), (x + uy * back, y - ux * back)],
+                             fill=colour, outline=(20, 20, 20))
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=colour, outline=(20, 20, 20), width=round(4 * S))
+            above = not stop or y < at(*stop)[1]
+            label(draw, (x, y + (-52 if above else 52) * S), info["number"] and f"BUS {info['number']}" or "BUS", 26)
+        elif stop:  # off the map: an arrow at the edge, pointing the way it is
+            sx, sy = at(*stop)
+            dx, dy = x - sx, y - sy
+            norm = math.hypot(dx, dy) or 1
+            ux, uy = dx / norm, dy / norm
+            t = min(520 * S / abs(ux) if ux else 1e9, 150 * S / abs(uy) if uy else 1e9)
+            px, py = 640 * S + ux * t, 260 * S + uy * t
+            side = 26 * S
+            draw.polygon([(px + ux * side, py + uy * side), (px - ux * side - uy * side * 0.8, py - uy * side + ux * side * 0.8),
+                          (px - ux * side + uy * side * 0.8, py - uy * side - ux * side * 0.8)], fill=colour, outline=(20, 20, 20))
+            label(draw, (px - 90 * S, py), "BUS", 26)
+
+    overlay = Image.new("RGBA", LIVE_SIZE, (0, 0, 0, 0))
+    ImageDraw.Draw(overlay).rectangle((0, 520 * S, LIVE_SIZE[0], LIVE_SIZE[1]), fill=(12, 18, 30, 235))
+    image = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    for size in range(84, 28, -4):  # the big line, as large as fits
+        font = ImageFont.load_default(size=round(size * S))
+        if draw.textlength(big, font=font) <= 1180 * S:
+            break
+    draw.text((640 * S, 590 * S), big, font=font, fill="white", anchor="mm", stroke_width=round(S), stroke_fill="white")
+    draw.text((640 * S, 665 * S), small, font=ImageFont.load_default(size=round(34 * S)),
+              fill=(255, 205, 110) if late else (170, 190, 220), anchor="mm")
+    if found:  # the map's licence requires this
+        note = "\u00a9 OpenStreetMap contributors"
+        font = ImageFont.load_default(size=round(15 * S))
+        w = draw.textlength(note, font=font)
+        draw.rectangle((LIVE_SIZE[0] - w - 14 * S, 497 * S, LIVE_SIZE[0], 520 * S), fill=(235, 235, 235))
+        draw.text((LIVE_SIZE[0] - 7 * S, 508.5 * S), note, font=font, fill=(40, 40, 40), anchor="rm")
+    return key, image
+
+
+def jpeg(image):
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=88)
+    return out.getvalue()
+
+
+def live_preview(body):
+    """The live card as a picture. With `sample` ({"stop", "bus", "points", "eta", "now", "tiles"}) it draws made-up
+    data instead of what MQTT said, so it can be tried with no bus and no TV."""
+    if body["live"] != "bus":
+        raise Problem("Unknown live card")
+    sample = body.get("sample")
+    if not sample:
+        return bus_frame(BUS, TILES, time.time(), wait=True)[1]
+    now = parse_time(sample.get("now")) or time.time()
+    bus = Bus()
+    bus.stop = None
+    bus.set_stop(sample.get("stop") or "")
+    for point in sample.get("points", []):
+        bus.update("bus/mine", json.dumps({"bus": sample.get("bus", "12"), **point}), now, background=False)
+    if sample.get("route") and bus.trail:  # a made-up road: {"coords": [[lat, lon], ...], "dist": m, "dur": s}
+        given = sample["route"]
+        bus.route = {"coords": [tuple(c) for c in given["coords"]], "dist": float(given["dist"]), "dur": float(given["dur"]),
+                     "t": bus.trail[-1]["t"], "from": (bus.trail[-1]["lat"], bus.trail[-1]["lon"])}
+    elif sample.get("routing", True):
+        bus.fetch_route()
+    if sample.get("eta"):
+        bus.update("bus/eta", json.dumps(sample["eta"]), now)
+    tiles = TILES if sample.get("tiles", True) else Tiles()
+    if not sample.get("tiles", True):
+        tiles.retry_at = float("inf")
+    return bus_frame(bus, tiles, now, wait=True)[1]
+
+
+LIVE_CARDS = {"bus": lambda last_key: bus_frame(BUS, TILES, time.time(), last_key=last_key)}
+
+
+class LiveStream:
+    """One running HLS stream: a renderer thread, an ffmpeg writer and a watcher."""
+
+    def __init__(self, name, seconds):
+        self.name, self.tvs, self.joined = name, set(), {}
+        self.dir = LIVE_DIR / name
+        self.url = f"{PUBLIC_URL}/live/{name}/index.m3u8"
+        self.created = time.time()
+        self.deadline = self.created + seconds
+        self.frame, self.stopped, self.proc = None, threading.Event(), None
+        self.lock = threading.Lock()
+
+    def start(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        for old in self.dir.iterdir():
+            old.unlink(missing_ok=True)
+        key, image = LIVE_CARDS[self.name](None)
+        self.frame = jpeg(image)
+        for work in (self.render, self.feed, self.watch):
+            threading.Thread(target=work, daemon=True).start()
+
+    def ffmpeg_command(self):
+        return ["ffmpeg", "-y", "-loglevel", "warning",
+                "-f", "image2pipe", "-framerate", str(LIVE_FPS), "-c:v", "mjpeg", "-i", "-",
+                "-re", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",  # Roku wants an audio track
+                "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "22",
+                "-pix_fmt", "yuv420p", "-g", str(LIVE_FPS * 2), "-sc_threshold", "0",
+                "-c:a", "aac", "-b:a", "32k", "-ac", "2",
+                "-f", "hls", "-hls_time", "2", "-hls_list_size", "6", "-hls_allow_cache", "0",
+                "-hls_flags", "delete_segments+omit_endlist", "-hls_start_number_source", "epoch",
+                "-hls_segment_filename", str(self.dir / "seg%d.ts"), str(self.dir / "index.m3u8")]
+
+    def render(self):
+        """Draw a new frame whenever what is on the card changes (checked every 2 s)."""
+        last = None
+        while not self.stopped.wait(2):
+            try:
+                last, image = LIVE_CARDS[self.name](last)
+                if image:
+                    self.frame = jpeg(image)
+            except Exception as error:
+                print(f"live {self.name}: could not draw: {error!r}", flush=True)
+
+    def feed(self):
+        """Pipe the current frame to ffmpeg LIVE_FPS times a second; start ffmpeg again if it dies."""
+        failures, step = 0, 1 / LIVE_FPS
+        while not self.stopped.is_set() and failures < 4:
+            with (LIVE_DIR / f"{self.name}.log").open("wb") as log:
+                self.proc = subprocess.Popen(self.ffmpeg_command(), stdin=subprocess.PIPE, stderr=log)
+            started, due = time.time(), time.time()
+            try:
+                while not self.stopped.is_set():
+                    self.proc.stdin.write(self.frame)
+                    self.proc.stdin.flush()
+                    due += step
+                    self.stopped.wait(max(0, due - time.time()))
+            except OSError:
+                pass
+            finally:
+                self.proc.kill()
+                self.proc.wait()
+            if self.stopped.is_set():
+                break
+            failures = failures + 1 if time.time() - started < 60 else 0
+            print(f"live {self.name}: ffmpeg stopped, starting it again", flush=True)
+            time.sleep(2)
+        if not self.stopped.is_set():
+            print(f"live {self.name}: ffmpeg keeps failing, giving up", flush=True)
+            stop_live(self)
+
+    def watch(self):
+        """End the stream at its deadline, and let go of TVs that left it (Home, another app)."""
+        misses = {}
+        while not self.stopped.wait(20):
+            if time.time() > self.deadline:
+                print(f"live {self.name}: time is up", flush=True)
+                stop_live(self)
+                return
+            for name in list(self.tvs):
+                if time.time() - self.joined.get(name, 0) < 90:
+                    continue
+                try:
+                    active = roku(TVS[name], "query/active-app")
+                except OSError:
+                    continue
+                misses[name] = 0 if f'id="{APP_ID}"' in active else misses.get(name, 0) + 1
+                if misses[name] >= 3:  # three looks in a row, a minute: the TV is showing something else
+                    self.tvs.discard(name)
+                    misses.pop(name)
+            if not self.tvs and time.time() - self.created > 90:  # TVs join a moment after it starts
+                stop_live(self)
+                return
+
+    def ready(self, timeout=30):
+        """Wait until the playlist has a few segments, so the TV can start at once."""
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                if (self.dir / "index.m3u8").read_text().count("#EXTINF") >= 3:
+                    return True
+            except OSError:
+                pass
+            time.sleep(0.5)
+        return False
+
+
+def start_live(name, seconds=None):
+    """The running stream of this card, started if needed. Wait until a TV can play it."""
+    if name not in LIVE_CARDS:
+        raise Problem(f"Unknown live card '{name}'. Choose one of: {', '.join(LIVE_CARDS)}")
+    if not LIVE_TOPICS:
+        raise Problem("Live cards need LIVE_TOPICS (and MQTT_HOST) in the hub's settings")
+    seconds = min(int(seconds or LIVE_MAX), LIVE_MAX)
+    with streams_lock:
+        stream = streams.get(name)
+        if not stream:
+            stream = streams[name] = LiveStream(name, seconds)
+            stream.start()
+    if not stream.ready():
+        stop_live(stream)
+        raise Problem("The live stream did not start (ffmpeg wrote no segments)")
+    return stream
+
+
+def stop_live(stream):
+    with streams_lock:
+        if streams.get(stream.name) is stream:
+            del streams[stream.name]
+    stream.stopped.set()
+    proc = stream.proc
+    if proc:
+        proc.kill()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+    time.sleep(0.3)
+    for old in stream.dir.glob("*"):
+        old.unlink(missing_ok=True)
+
+
+def live_join(stream, names):
+    for name in names:
+        stream.tvs.add(name)
+        stream.joined[name] = time.time()
+    if not stream.tvs:
+        stop_live(stream)  # no TV took it
+
+
+def live_leave(names):
+    """These TVs are done with live streams; stop the streams nobody watches."""
+    for stream in list(streams.values()):
+        stream.tvs -= set(names)
+        if not stream.tvs:
+            stop_live(stream)
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, data, content_type="application/json"):
         if not isinstance(data, bytes):
@@ -655,11 +1316,31 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def log_message(self, *args):
+        if not self.path.startswith("/live/"):  # a TV asks for the playlist every 2 s
+            super().log_message(*args)
+
     def send_media(self, name):
-        path = MEDIA / name
-        if not re.fullmatch(r"[0-9a-f]{32}\.mp4", name) or not path.is_file():
+        if not re.fullmatch(r"[0-9a-f]{32}\.mp4", name):
             return self.reply(404, {"error": "not found"})
-        size = path.stat().st_size
+        self.send_file(MEDIA / name, "video/mp4")
+
+    def send_live(self, rest):
+        match = re.fullmatch(r"([a-z0-9_-]+)/(index\.m3u8|seg\d+\.ts)", rest)
+        if not match or match[1] not in LIVE_CARDS:
+            return self.reply(404, {"error": "not found"})
+        playlist = match[2].endswith(".m3u8")
+        self.send_file(LIVE_DIR / match[1] / match[2],
+                       "application/vnd.apple.mpegurl" if playlist else "video/mp2t",
+                       "no-store" if playlist else "max-age=60")
+
+    def send_file(self, path, content_type, cache=None):
+        if not path.is_file():
+            return self.reply(404, {"error": "not found"})
+        try:  # a live segment can be deleted while it is being read
+            size = path.stat().st_size
+        except OSError:
+            return self.reply(404, {"error": "not found"})
         start, end, code = 0, size - 1, 200
         match = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
         if match:
@@ -669,7 +1350,9 @@ class Handler(BaseHTTPRequestHandler):
             if start > end:
                 return self.reply(416, {"error": "bad range"})
         self.send_response(code)
-        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Type", content_type)
+        if cache:
+            self.send_header("Cache-Control", cache)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
         if code == 206:
@@ -677,7 +1360,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command == "HEAD":
             return
-        with path.open("rb") as file:
+        try:
+            file = path.open("rb")
+        except OSError:
+            return
+        with file:
             file.seek(start)
             left = end - start + 1
             while left and (chunk := file.read(min(left, 1 << 16))):
@@ -695,6 +1382,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, list(TVS))
             elif path.startswith("/media/"):
                 self.send_media(path.removeprefix("/media/"))
+            elif path.startswith("/live/"):
+                self.send_live(path.removeprefix("/live/"))
             else:
                 self.reply(404, {"error": "not found"})
         except (BrokenPipeError, ConnectionResetError):
@@ -718,7 +1407,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if url.path == "/api/preview":
                 card = io.BytesIO()
-                if body.get("html"):
+                if body.get("live"):
+                    live_preview(body).save(card, "PNG")
+                elif body.get("html"):
                     html_card(str(body["html"])[:100_000]).save(card, "PNG")
                 else:
                     text_card(str(body.get("text", ""))[:3000]).save(card, "PNG")
@@ -727,9 +1418,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, show(body))
             elif url.path == "/api/stop":
                 results = {}
-                for name in targets(body.get("tv", "")):
+                names = targets(body["tv"]) if body.get("tv") else []
+                if body.get("live"):  # stop a live card: Home on the TVs that took it
+                    stream = streams.get(str(body["live"]))
+                    names = sorted(set(names) | (stream.tvs if stream else set()))
+                    if not names and not stream:
+                        raise Problem(f"Nothing live is running as '{body['live']}'")
+                    if stream:
+                        stop_live(stream)
+                elif not names:
+                    raise Problem("Send tv or live")
+                for name in names:
                     roku(TVS[name], "keypress/Home", post=True)
                     results[name] = "stopped"
+                live_leave(names)
                 self.reply(200, results)
             else:
                 self.reply(404, {"error": "not found"})
@@ -771,6 +1473,9 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     MEDIA.mkdir(parents=True, exist_ok=True)
-    if MQTT_HOST and MQTT_IMAGE_TOPICS:
+    if LIVE_TOPICS and BUS.stop:
+        for level in LEVELS[1:3]:  # draw the map of the stop now, so the first morning has it
+            TILES.get(BUS.stop, level)
+    if MQTT_HOST and (MQTT_IMAGE_TOPICS or LIVE_TOPICS):
         threading.Thread(target=mqtt_listen, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()

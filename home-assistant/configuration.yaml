@@ -10,6 +10,11 @@ input_text:
     name: Screen Hub text or link
     max: 255
 rest_command:
+  screen_hub_live_stop:
+    url: http://10.10.100.35:8080/api/stop
+    method: post
+    content_type: application/json
+    payload: '{{ {"live": live} | tojson }}'
   screen_hub_show:
     url: http://10.10.100.35:8080/api/show
     method: post
