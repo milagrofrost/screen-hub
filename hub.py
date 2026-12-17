@@ -377,6 +377,10 @@ img { max-width: 100%; height: auto; border-radius: 10px; display: block; margin
 <main>__BODY__</main>"""
 
 
+# Second pass for html_card: cells may wrap (the first column, the row labels, still does not).
+WRAP_CELLS = "<style>td, th { white-space: normal } td:first-child, th:first-child { white-space: nowrap }</style>"
+
+
 def render_html(page):
     request = urllib.request.Request(
         f"{RENDER_URL}/render", data=json.dumps({"html": page, "width": 1280, "height": 720, "scale": SCALE}).encode(),
@@ -393,10 +397,13 @@ def render_html(page):
 def html_card(html):
     """Draw HTML as large as fits on the card (the page is laid out at 1280x720 CSS pixels)."""
     body = inline_pictures(html)
-    for size in range(64, 17, -4):
-        image = render_html(HTML_PAGE.replace("__SIZE__", str(size)).replace("__BODY__", body))
-        if image.width <= SIZE[0] and image.height <= SIZE[1]:
-            return image
+    # First shrink the text until it fits (table cells never wrap). A table that is still too wide at the smallest
+    # size (long lunch lines, a third column) is let wrap instead of being refused.
+    for wrap in ("", WRAP_CELLS):
+        for size in range(64, 17, -4):
+            image = render_html(HTML_PAGE.replace("__SIZE__", str(size)).replace("__BODY__", wrap + body))
+            if image.width <= SIZE[0] and image.height <= SIZE[1]:
+                return image
     raise Problem("That is too much for one screen")
 
 
