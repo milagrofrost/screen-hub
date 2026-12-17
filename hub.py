@@ -676,6 +676,7 @@ SPEED_UNITS = {"mps": 1.0, "mph": 0.44704, "kmh": 0.277778, "knots": 0.514444}
 BUS_SPEED_UNIT = os.environ.get("BUS_SPEED_UNIT", "mph")  # what `speed` in bus/mine means (only a fallback is built on it)
 BUS_GONE = 15 * 60  # no position for this long: "not on the map yet"
 BUS_LATE = 3 * 60   # no new position for this long: warn
+PARKED_SECONDS = 150  # not moving for this long, and no ETA: the card says "parked"
 LEVELS = (16, 15, 14, 13, 12, 11)  # map zoom levels, closest first (15 and 14 are fetched ahead of time)
 # The planned bus route arrives over MQTT (bus/route). Only when that is missing, a routing service (OSRM API)
 # can draw the road instead: once per bus position, never per frame. It is sent the bus's and the stop's
@@ -835,7 +836,7 @@ class Bus:
                                                         self.route, self.planned)
         info = {"state": "none", "stop": stop, "trail": trail, "number": number, "bus": None,
                 "distance": None, "age": None, "minutes": None, "arrives": None, "est": False,
-                "route": None, "route_dist": None, "route_kind": None}
+                "route": None, "route_dist": None, "route_kind": None, "parked": False}
         eta_seconds = None
         if eta and now - eta["t"] < ETA_FRESH:  # a published ETA (from the timetable and the bus), counted down
             eta_seconds = max(0, eta["min"] * 60 - (now - eta["t"]))
@@ -882,7 +883,18 @@ class Bus:
                 seconds = max(0, seconds - info["age"])
                 info["minutes"] = int(seconds // 60 + (seconds % 60 >= 30))
                 info["arrives"] = clock(now + seconds)
+        if info["state"] == "coming" and info["minutes"] is None and self.parked(trail):
+            info["parked"] = True  # sitting still with no ETA (the depot, before its run): not "on its way"
         return info
+
+    @staticmethod
+    def parked(trail):
+        """Not moving: fixes spanning at least 90 s (within the last PARKED_SECONDS), every one reporting speed 0 and all within 40 m of the last."""
+        last = trail[-1]
+        recent = [p for p in trail if last["t"] - p["t"] <= PARKED_SECONDS]
+        if len(recent) < 2 or last["t"] - recent[0]["t"] < 90:
+            return False
+        return all(p["speed"] == 0 and haversine((p["lat"], p["lon"]), (last["lat"], last["lon"])) < 40 for p in recent)
 
     @staticmethod
     def estimate(trail, dists, d, route=None):
@@ -1020,6 +1032,8 @@ def bus_lines(info):
         return "Bus has passed", " - ".join([where] + parts), late
     if info["state"] == "here":
         return "Bus is at your stop", " - ".join([where] + parts), late
+    if info["minutes"] is None and info.get("parked"):
+        return f"{where} is parked", " - ".join(["Not moving"] + parts), late
     if info["minutes"] is None:
         return f"{where} is on its way", " - ".join(parts), late
     if info["minutes"] < 1:
