@@ -12,11 +12,10 @@ rebuild it. This repo is **public**: no keys, tokens, or private details.
 ## Manifests
 
 - The layout follows the homelab build guide: one file per app. `screenhub.yaml` holds, in order,
-  Namespace, Secret, Service, Deployment, Gateway, HTTPRoute, TunnelBinding. Don't split it up.
+  Namespace, Service, Deployment, Gateway, HTTPRoute, TunnelBinding. Don't split it up.
   `whisper.yaml` is separate.
 - Apply with `kubectl apply -k .` (never `-f`): kustomize packages `hub.py` and `page.html` into a
   ConfigMap. Run `kubectl diff -k .` first.
-- The `cloudflare-api-token-secret` in the YAML is a placeholder that matches the other apps.
 - The `openai` secret is created by hand (see README). Never print it, read it out or commit it.
 - The hub address, the Whisper cluster address and both images are pinned on purpose.
 
