@@ -30,12 +30,18 @@ Drawn by the hub's own code from made-up data, not photos of a TV.
 | ![Morning duties card with weather and a task list](docs/images/morning-duties.png) | ![After school duties card](docs/images/after-school-duties.png) |
 | **Announcement** | **Freezer alert** |
 | ![Dinner announcement card](docs/images/announcement.png) | ![Freezer too warm card](docs/images/freezer-alert.png) |
-| **Your own HTML** | **School bus map** |
-| ![A school lunch table sent as HTML](docs/images/html-table.png) | ![Live bus map with arrival time](docs/images/bus-map.png) |
+| **School bus map** | |
+| ![Live bus map with arrival time and route](docs/images/bus-map.png) | |
 
 The Home Assistant dashboard. This one is a mock-up of `dashboard.yaml`, with the hub's control page on the right:
 
 ![Mock-up of the Screen Hub dashboard](docs/images/dashboard.png)
+
+A companion dashboard, not part of this repo: each student's lunch balance and recent purchases,
+published to MQTT by the [`msb-sync` job](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom/blob/main/7-all-the-apps/msb.yaml)
+(MySchoolBucks). Also a mock-up:
+
+![Mock-up of the school lunch dashboard](docs/images/school-lunch.png)
 
 ## Rebuild
 
