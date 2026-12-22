@@ -21,6 +21,22 @@ every network request are blocked. `<img src>` can be a link, a `data:` picture 
 latest message on that MQTT topic (a JPEG or PNG, raw or base64), for example a camera snapshot. Only
 topics listed in `MQTT_IMAGE_TOPICS` are read. The broker has no login, so neither does the hub.
 
+## Examples
+
+Drawn by the hub's own code from made-up data, not photos of a TV.
+
+| Morning duties, lunch money, weather | After school duties |
+|---|---|
+| ![Morning card with duties, a lunch money table and an hourly weather chart](docs/images/morning-duties.png) | ![After school duties card](docs/images/after-school-duties.png) |
+| **Announcement** | **Freezer alert** |
+| ![Dinner announcement card](docs/images/announcement.png) | ![Freezer too warm card](docs/images/freezer-alert.png) |
+| **School bus map** | |
+| ![Live bus map with arrival time and route](docs/images/bus-map.png) | |
+
+The Home Assistant dashboard. This one is a mock-up of `dashboard.yaml`, with the hub's control page on the right:
+
+![Mock-up of the Screen Hub dashboard](docs/images/dashboard.png)
+
 ## Rebuild
 
 1. **TVs:** add the Media Assistant channel to each, and keep "Control by mobile apps" enabled.
@@ -54,7 +70,7 @@ The files in `home-assistant/` are a copy of this house's entries, so edit them 
 | Hub address | `10.10.100.35:8080` | the `rest_command` URLs in `configuration.yaml`, the panel and link in `dashboard.yaml`, `PUBLIC_URL` and the `lbipam` annotation in `screenhub.yaml` |
 | TV names | `tcl65`, `tcl55` | `TVS` in `screenhub.yaml`, the `screen_hub_tv` options in `configuration.yaml`, the `tv:` values in `automations.yaml`. They must match |
 | TV entities | `media_player.65_tcl_roku_tv`, `media_player.tcl55` | the `player:` values in `automations.yaml` |
-| Weather | `weather.home` | the morning duties automation |
+| Weather (daily and hourly forecasts) | `weather.home` | the morning duties automation |
 | Telegram | `notify.YOUR_TELEGRAM_CHAT` | the alert automations |
 
 ### Parts you can leave out
@@ -66,6 +82,7 @@ Each of these depends on something you may not have. Delete the entries you don'
 | Fridge and freezer alerts | temperature probes (`sensor.apollo_temp_*`) | automations `screen_hub_cold_alarm`, `screen_hub_cold_sensor_offline` |
 | Power alert | a Jackery battery (`sensor.explorer_1000_*`) | automation `screen_hub_jackery_on_battery` |
 | [School bus map](#live-bus-map) | an MQTT broker and something publishing the bus position. Here that is the [`bus-sync` job](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom/blob/main/7-all-the-apps/bus.yaml), written for the My Ride K-12 bus app | automations `screen_hub_bus`, `screen_hub_bus_end`, scripts `screen_hub_bus_start`, `screen_hub_bus_stop`, `rest_command.screen_hub_live_stop`, the two bus buttons |
+| [Lunch money table](#lunch-money-table) | the lunch sensors below | nothing: the table is hidden when there are none |
 | Voice commands | an Assist device, and Whisper for speech to text | automations `screen_hub_voice*` |
 
 ### Add them
@@ -157,6 +174,37 @@ Weekdays at 7:15 both TVs show the Home Assistant to-do list **Morning duties** 
 8:15 any TV still showing it is sent home. Edit the list in Home Assistant; an empty list shows
 nothing. To rebuild it, add the **Local To-do** integration with a list of that name, then the two
 `Screen Hub morning duties` automations. Turn the first one off for holidays.
+
+The card is HTML: the list and a weather line, the [lunch money table](#lunch-money-table), and an
+hourly temperature and precipitation chart for the rest of the day.
+
+### Lunch money table
+
+The morning card has a column per student: money left (marked LOW under $3.10, one meal here) and what
+was spent on each of the last three weekdays. The [`msb-sync` job](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom/blob/main/7-all-the-apps/msb.yaml)
+reads MySchoolBucks and publishes to MQTT. It creates each student's balance sensor by itself. The
+purchases sensor you add to `configuration.yaml`, one per student, with the name exactly as
+MySchoolBucks has it:
+
+```yaml
+mqtt:
+  sensor:
+    - name: "Student Name recent purchases"
+      unique_id: msb_student_name_recent_purchases
+      state_topic: "msb/purchases"
+      value_template: >-
+        {% set s = value_json.students | selectattr('name', 'eq', 'Student Name') | list %}
+        {{ s[0].purchases | length if s else 0 }}
+      json_attributes_topic: "msb/purchases"
+      json_attributes_template: >-
+        {% set s = value_json.students | selectattr('name', 'eq', 'Student Name') | list %}
+        {{ {'purchases': (s[0].purchases if s else [])} | tojson }}
+      icon: mdi:receipt-text
+```
+
+The card finds every `sensor.*_recent_purchases` and reads the matching
+`sensor.*_school_lunch_lunch_balance`, so no names go in the automation. The column heading is the
+first word of the name.
 
 ## After school duties
 

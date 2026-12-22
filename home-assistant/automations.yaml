@@ -49,7 +49,7 @@
   - set_conversation_response: Announcing it
 - id: screen_hub_morning_duties
   alias: Screen Hub morning duties
-  description: Weekdays 7:15, show the "Morning duties" to-do list on both TVs for an hour.
+  description: Weekdays 7:15, show the "Morning duties" to-do list, weather, the lunch money table and an hourly precipitation chart (HTML card) on both TVs for an hour.
   triggers:
   - trigger: time
     at: 07:15:00
@@ -70,19 +70,50 @@
       type: daily
     response_variable: forecast
     continue_on_error: true
+  - action: weather.get_forecasts
+    target:
+      entity_id: weather.home
+    data:
+      type: hourly
+    response_variable: hourly
+    continue_on_error: true
   - action: rest_command.screen_hub_show
     data:
       tv: all
-      kind: text
+      kind: html
       seconds: 3600
       content: |
-        # Morning duties
+        <div style="display:flex;gap:70px;align-items:flex-start">
+        <div style="flex:none">
+        <h1>Morning duties</h1>
         {% set temp = state_attr('weather.home', 'temperature') %}{% if temp is not none %}
         {% set day = forecast['weather.home'].forecast[0] if forecast is defined else none %}
-        > **{{ temp | round }}°** now{% if day %}, high {{ day.temperature | round }}°{% if 'snow' in day.condition %}, snow likely{% elif day.condition in ['rainy', 'pouring', 'lightning-rainy'] %}, rain likely{% endif %}{% endif %}. {{ 'Heavy jacket today.' if temp < 40 else 'Regular jacket is fine.' if temp < 65 else 'No jacket needed.' }}
+        <p style="color:#96c8ff"><b>{{ temp | round }}°</b> now{% if day %}, high {{ day.temperature | round }}°{% if 'snow' in day.condition %}, snow likely{% elif day.condition in ['rainy', 'pouring', 'lightning-rainy'] %}, rain likely{% endif %}{% endif %}. {{ 'Heavy jacket today.' if temp < 40 else 'Regular jacket is fine.' if temp < 65 else 'No jacket needed.' }}</p>
         {% endif %}
-        {% for item in duties['todo.morning_duties']['items'] %}- {{ item.summary }}
-        {% endfor %}
+        <ul>{% for item in duties['todo.morning_duties']['items'] %}<li>{{ item.summary | e }}</li>{% endfor %}</ul>
+        </div>
+        {% set ns = namespace(days=[]) %}{% for i in range(1, 8) %}{% set d = (now() - timedelta(days=i)).date() %}{% if d.weekday() < 5 and ns.days | length < 3 %}{% set ns.days = ns.days + [d] %}{% endif %}{% endfor %}
+        {% set kids = states.sensor | selectattr('entity_id', 'search', '_recent_purchases$') | list %}
+        <div style="min-width:0">
+        {% if kids %}<h1>Lunch money</h1>
+        <table><tr><th></th>{% for k in kids %}<th>{{ k.name.split(' ')[0] | e }}</th>{% endfor %}</tr>
+        <tr><td>Left</td>{% for k in kids %}{% set bal = states(k.entity_id | replace('_recent_purchases', '_school_lunch_lunch_balance')) %}<td>{{ ('$%.2f' | format(bal | float)) if is_number(bal) else '?' }}{% if is_number(bal) and bal | float < 3.1 %} <span class="low">LOW</span>{% endif %}</td>{% endfor %}</tr>
+        {% for d in ns.days %}<tr><td>{{ d.strftime('%a %-m/%-d') }}</td>{% for k in kids %}{% set it = namespace(l=[]) %}{% for p in (k.attributes.purchases | default([], true)) | selectattr('amount', 'lt', 0) %}{% set dt = strptime(p.date, '%m/%d/%Y %I:%M %p', none) %}{% if dt is not none and dt.date() == d %}{% set it.l = it.l + [('$%.2f' | format(-p.amount)) | e] %}{% endif %}{% endfor %}<td>{{ it.l | join(', ') if it.l else '–' }}</td>{% endfor %}</tr>{% endfor %}
+        </table>
+        {% endif %}
+        </div>
+        </div>
+        {% if hourly is defined %}{% set unit = state_attr('weather.home', 'precipitation_unit') or 'mm' %}
+        {% set ph = namespace(h=[], total=0, top=(0.1 if unit == 'in' else 2.5)) %}{% for f in hourly['weather.home'].forecast %}{% set t = f.datetime | as_datetime | as_local %}{% if t.date() == now().date() and now().hour <= t.hour <= 22 %}{% set p = f.precipitation | float(0) %}{% set ph.h = ph.h + [{'t': t, 'p': p, 'c': f.temperature | float(0), 'snow': ('snow' in f.condition or 'sleet' in f.condition)}] %}{% set ph.total = ph.total + p %}{% set ph.top = [ph.top, p] | max %}{% endif %}{% endfor %}
+        {% if ph.h | length > 1 %}{% set temps = ph.h | map(attribute='c') | list %}{% set lo = temps | min %}{% set hi = temps | max %}{% set n = ph.h | length %}
+        <div style="width:50%;margin-top:1em;border-top:2px solid #34405a;padding-top:.4em">
+        <h2>Rest of today: {{ lo | round }}° to {{ hi | round }}°, {{ 'no precipitation' if ph.total == 0 else (ph.total | round(2) ~ ' ' ~ unit ~ ' precipitation') }}</h2>
+        <div style="display:flex;gap:.3em;font-size:.7em;color:#ffd27a">{% for b in ph.h %}<div style="flex:1;text-align:center">{{ b.c | round }}°</div>{% endfor %}</div>
+        <svg viewBox="0 0 100 30" preserveAspectRatio="none" style="width:100%;height:2.6em;display:block"><polyline fill="none" stroke="#ffd27a" stroke-width="3" vector-effect="non-scaling-stroke" points="{% for b in ph.h %}{{ ((loop.index0 + 0.5) / n * 100) | round(1) }},{{ (27 - ((b.c - lo) / ([hi - lo, 1] | max) * 24)) | round(1) }} {% endfor %}"/></svg>
+        <div style="display:flex;align-items:flex-end;gap:.3em;height:2.6em;border-bottom:2px solid #34405a">{% for b in ph.h %}<div style="flex:1;height:{{ [(b.p / ph.top * 100) | round, 4] | max if b.p > 0 else 2 }}%;background:{{ '#e8f1ff' if b.snow else '#4da3ff' if b.p > 0 else '#34405a' }};border-radius:3px 3px 0 0"></div>{% endfor %}</div>
+        <div style="display:flex;gap:.3em;font-size:.6em;color:#96c8ff">{% for b in ph.h %}<div style="flex:1;text-align:center">{{ b.t.strftime('%-I') }}{{ 'a' if b.t.hour < 12 else 'p' }}</div>{% endfor %}</div>
+        </div>
+        {% endif %}{% endif %}
   mode: single
 - id: screen_hub_morning_duties_end
   alias: Screen Hub morning duties end
