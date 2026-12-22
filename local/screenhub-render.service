@@ -1,0 +1,19 @@
+[Unit]
+Description=Screen Hub HTML renderer (listens on 127.0.0.1 only)
+
+[Service]
+User=screenhub
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/screenhub/browsers
+# Chromium's own sandbox does not start on every distribution. JavaScript and network access
+# are off in the renderer, and the settings below limit what the process can touch.
+Environment=RENDER_NO_SANDBOX=1
+ExecStart=/opt/screenhub/venv/bin/python -u /opt/screenhub/render.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

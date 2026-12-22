@@ -37,6 +37,52 @@ The Home Assistant dashboard. This one is a mock-up of `dashboard.yaml`, with th
 
 ![Mock-up of the Screen Hub dashboard](docs/images/dashboard.png)
 
+## Install without Kubernetes
+
+For one Linux computer that stays on, on the same network as the TVs: Debian, Ubuntu or a Raspberry Pi
+with 64-bit Raspberry Pi OS. It runs as two systemd services. Home Assistant can be on another machine.
+Home Assistant OS itself cannot run these services, so use a second computer.
+Tested on Ubuntu 24.04 (x86-64); Debian and Raspberry Pi OS have not been tried.
+
+1. **TVs:** add the [Media Assistant](https://github.com/MedievalApple/Media-Assistant) channel to each, and
+   keep "Control by mobile apps" enabled.
+2. **Install:**
+
+   ```sh
+   git clone https://github.com/milagrofrost/screen-hub
+   cd screen-hub
+   sudo sh local/install.sh
+   ```
+
+3. **Settings:** set `TVS` and `PUBLIC_URL`, then restart:
+
+   ```sh
+   sudo nano /etc/screenhub/screenhub.env
+   sudo systemctl restart screenhub
+   ```
+
+4. **OpenAI key** (only for AI pictures and speech):
+
+   ```sh
+   sudo install -m 640 -g screenhub /dev/null /etc/screenhub/openai-key
+   sudo nano /etc/screenhub/openai-key
+   ```
+
+5. **Try it:** open `http://<that computer>:8080`, or
+
+   ```sh
+   curl -X POST http://localhost:8080/api/show -H 'Content-Type: application/json' -d '{"tv": "living", "text": "hi"}'
+   ```
+
+6. **Home Assistant:** follow [Home Assistant setup](#home-assistant-setup), with this computer's address
+   as the hub address. Voice commands also need a Whisper service, such as the Whisper add-on.
+
+The hub has **no login**: anyone on your network can use it. Do not forward port 8080 from the internet.
+
+To update, `git pull` and run `install.sh` again. Logs: `journalctl -u screenhub -u screenhub-render`.
+To remove: `sudo systemctl disable --now screenhub screenhub-render`, then delete `/opt/screenhub`,
+`/etc/screenhub` and the two `screenhub*.service` files in `/etc/systemd/system`.
+
 ## Rebuild
 
 1. **TVs:** add the Media Assistant channel to each, and keep "Control by mobile apps" enabled.
