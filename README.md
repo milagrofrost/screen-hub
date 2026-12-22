@@ -21,6 +21,22 @@ every network request are blocked. `<img src>` can be a link, a `data:` picture 
 latest message on that MQTT topic (a JPEG or PNG, raw or base64), for example a camera snapshot. Only
 topics listed in `MQTT_IMAGE_TOPICS` are read. The broker has no login, so neither does the hub.
 
+## Examples
+
+Drawn by the hub's own code from made-up data, not photos of a TV.
+
+| Morning duties | After school duties |
+|---|---|
+| ![Morning duties card with weather and a task list](docs/images/morning-duties.png) | ![After school duties card](docs/images/after-school-duties.png) |
+| **Announcement** | **Freezer alert** |
+| ![Dinner announcement card](docs/images/announcement.png) | ![Freezer too warm card](docs/images/freezer-alert.png) |
+| **Your own HTML** | **School bus map** |
+| ![A school lunch table sent as HTML](docs/images/html-table.png) | ![Live bus map with arrival time](docs/images/bus-map.png) |
+
+The Home Assistant dashboard. This one is a mock-up of `dashboard.yaml`, with the hub's control page on the right:
+
+![Mock-up of the Screen Hub dashboard](docs/images/dashboard.png)
+
 ## Rebuild
 
 1. **TVs:** add the Media Assistant channel to each, and keep "Control by mobile apps" enabled.
