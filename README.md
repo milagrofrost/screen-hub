@@ -34,14 +34,48 @@ topics listed in `MQTT_IMAGE_TOPICS` are read. The broker has no login, so neith
    kubectl -n screenhub create secret generic openai "--from-literal=api-key=$(Read-Host -MaskInput 'OpenAI API key')"
    ```
 
-4. **Home Assistant:**
-   - Merge `home-assistant/configuration.yaml` into the matching sections of `configuration.yaml`.
-   - Add `scripts.yaml` and `automations.yaml` entries to the files of the same names.
-   - Create a dashboard with the URL `screen-hub` and paste `dashboard.yaml` into its raw editor.
-   - Add the **Wyoming Protocol** integration: the `whisper` service address in `whisper.yaml`,
-     port 10300.
-   - In the Assist pipeline, set speech-to-text to faster-whisper.
-   - Restart Home Assistant.
+4. **Home Assistant:** follow [Home Assistant setup](#home-assistant-setup).
+
+## Home Assistant setup
+
+The files in `home-assistant/` are a copy of this house's entries, so edit them before adding them.
+
+### Before you add them
+
+- Add the **Roku** integration for each TV. The automations read each TV's `media_player` entity to
+  see what it is showing.
+- Add the **Local To-do** integration with two lists, `Morning duties` and `After school duties`
+  (or remove those automations and dashboard cards).
+
+### Change these to yours
+
+| What | Value here | Where |
+|---|---|---|
+| Hub address | `10.10.100.35:8080` | the `rest_command` URLs in `configuration.yaml`, the panel and link in `dashboard.yaml`, `PUBLIC_URL` and the `lbipam` annotation in `screenhub.yaml` |
+| TV names | `tcl65`, `tcl55` | `TVS` in `screenhub.yaml`, the `screen_hub_tv` options in `configuration.yaml`, the `tv:` values in `automations.yaml`. They must match |
+| TV entities | `media_player.65_tcl_roku_tv`, `media_player.tcl55` | the `player:` values in `automations.yaml` |
+| Weather | `weather.home` | the morning duties automation |
+| Telegram | `notify.YOUR_TELEGRAM_CHAT` | the alert automations |
+
+### Parts you can leave out
+
+Each of these depends on something you may not have. Delete the entries you don't want.
+
+| Feature | Needs | Delete to leave it out |
+|---|---|---|
+| Fridge and freezer alerts | temperature probes (`sensor.apollo_temp_*`) | automations `screen_hub_cold_alarm`, `screen_hub_cold_sensor_offline` |
+| Power alert | a Jackery battery (`sensor.explorer_1000_*`) | automation `screen_hub_jackery_on_battery` |
+| [School bus map](#live-bus-map) | an MQTT broker and something publishing the bus position. Here that is the [`bus-sync` job](https://github.com/milagrofrost/proxmox-packer-cilium-bgp-cloudflare-zero-trust-openwrt-adguard-dns-lets-encrypt-k8s-homelab-of-doom/blob/main/7-all-the-apps/bus.yaml), written for the My Ride K-12 bus app | automations `screen_hub_bus`, `screen_hub_bus_end`, scripts `screen_hub_bus_start`, `screen_hub_bus_stop`, `rest_command.screen_hub_live_stop`, the two bus buttons |
+| Voice commands | an Assist device, and Whisper for speech to text | automations `screen_hub_voice*` |
+
+### Add them
+
+- Merge `configuration.yaml` into the matching sections of your `configuration.yaml`.
+- Add the `scripts.yaml` and `automations.yaml` entries to your files of the same names.
+- Restart Home Assistant.
+- Create a dashboard with the URL `screen-hub` and paste `dashboard.yaml` into its raw editor.
+- For voice: add the **Wyoming Protocol** integration (the `whisper` service address in
+  `whisper.yaml`, port 10300), then set speech-to-text to faster-whisper in the Assist pipeline.
 
 ## API
 
