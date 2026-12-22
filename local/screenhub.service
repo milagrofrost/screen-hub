@@ -1,0 +1,19 @@
+[Unit]
+Description=Screen Hub (send cards, pictures and video to Roku TVs)
+Wants=network-online.target screenhub-render.service
+After=network-online.target screenhub-render.service
+
+[Service]
+User=screenhub
+EnvironmentFile=/etc/screenhub/screenhub.env
+ExecStart=/opt/screenhub/venv/bin/python -u /opt/screenhub/hub.py
+CacheDirectory=screenhub
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
