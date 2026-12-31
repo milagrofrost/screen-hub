@@ -161,6 +161,25 @@ data with `"sample": {"stop": {"lat":..,"lon":..}, "points": [{"lat":..,"lon":..
 - The hub runs on the Home Assistant image (Python, ffmpeg, Pillow), pinned by digest.
 - If OpenAI retires a model, change `IMAGE_MODEL` in `screenhub.yaml`.
 
+## Garage camera
+
+`{"tv": "all", "live": "garage"}` puts the garage camera full screen on the TVs, and
+`POST /api/stop` with `{"live": "garage"}` stops it. It stops by itself like the bus map does, takes
+about 10 s to start and runs some seconds behind. No sound is sent.
+
+The camera (a Tapo, over RTSP) needs its own "camera account", set in the Tapo app. Give it to the hub
+in a Secret, then restart it:
+
+```powershell
+kubectl -n screenhub create secret generic garage-camera "--from-literal=username=$(Read-Host 'Camera user')" "--from-literal=password=$(Read-Host -MaskInput 'Camera password')"
+```
+
+```powershell
+kubectl -n screenhub rollout restart deploy/screenhub
+```
+
+The hub has no login, so anyone on the home network can start the stream and watch it.
+
 ## Live bus map
 
 `{"live": "bus"}` puts the school bus on the TVs: a map with your stop, the bus, its recent trail, and

@@ -676,6 +676,9 @@ LIVE_SCALE = LIVE_SIZE[0] / 1280
 LIVE_FPS = max(1, min(int(os.environ.get("LIVE_FPS", "2")), 10))
 LIVE_MAX = int(os.environ.get("LIVE_MAX_MINUTES", "40")) * 60
 LIVE_DIR = MEDIA / "live"
+# Cameras that can be a live stream too: name -> (RTSP address, user, password). The login stays out of
+# the address in the manifest; a camera without one is left alone.
+CAMERAS = {"garage": tuple(os.environ.get(f"GARAGE_CAMERA{part}", "") for part in ("", "_USER", "_PASSWORD"))}
 TILE_DIR = MEDIA / "tiles"
 TILE_URL = os.environ.get("TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
 TILE_AGENT = "ScreenHub/1.0 (+https://github.com/milagrofrost/screen-hub; home TV card)"
@@ -1321,17 +1324,71 @@ class LiveStream:
         return False
 
 
+class CameraStream(LiveStream):
+    """A camera as a live stream, filling the screen. ffmpeg reads the camera itself, so there is
+    nothing to draw."""
+
+    def start(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        for old in self.dir.iterdir():
+            old.unlink(missing_ok=True)
+        for work in (self.feed, self.watch):
+            threading.Thread(target=work, daemon=True).start()
+
+    def ffmpeg_command(self):
+        address, user, password = CAMERAS[self.name]
+        scheme, rest = address.split("://", 1)
+        source = f"{scheme}://{quote(user, safe='')}:{quote(password, safe='')}@{rest}"
+        return ["ffmpeg", "-y", "-loglevel", "warning",
+                "-rtsp_transport", "tcp", "-timeout", "15000000", "-i", source,
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",  # the camera's sound is not sent
+                "-map", "0:v:0", "-map", "1:a:0", "-shortest",
+                "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:-1:-1",
+                "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23",
+                "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)",
+                "-c:a", "aac", "-b:a", "32k", "-ac", "2",
+                "-f", "hls", "-hls_time", "2", "-hls_list_size", "6", "-hls_allow_cache", "0",
+                "-hls_flags", "delete_segments+omit_endlist", "-hls_start_number_source", "epoch",
+                "-hls_segment_filename", str(self.dir / "seg%d.ts"), str(self.dir / "index.m3u8")]
+
+    def feed(self):
+        """Run ffmpeg; start it again if it stops (the camera restarted, or Wi-Fi dropped)."""
+        failures = 0
+        while not self.stopped.is_set() and failures < 4:
+            started = time.time()
+            with (LIVE_DIR / f"{self.name}.log").open("wb") as log:
+                self.proc = subprocess.Popen(self.ffmpeg_command(), stdin=subprocess.DEVNULL, stderr=log)
+            while self.proc.poll() is None and not self.stopped.wait(1):
+                pass
+            self.proc.kill()
+            self.proc.wait()
+            if self.stopped.is_set():
+                break
+            failures = failures + 1 if time.time() - started < 60 else 0
+            print(f"live {self.name}: ffmpeg stopped, starting it again", flush=True)
+            time.sleep(2)
+        if not self.stopped.is_set():
+            print(f"live {self.name}: ffmpeg keeps failing, giving up", flush=True)
+            stop_live(self)
+
+
 def start_live(name, seconds=None):
     """The running stream of this card, started if needed. Wait until a TV can play it."""
-    if name not in LIVE_CARDS:
-        raise Problem(f"Unknown live card '{name}'. Choose one of: {', '.join(LIVE_CARDS)}")
-    if not LIVE_TOPICS:
+    if name in CAMERAS:
+        if not all(CAMERAS[name]):
+            raise Problem(f"The {name} camera is not set up: it needs its address, user and password")
+        kind = CameraStream
+    elif name not in LIVE_CARDS:
+        raise Problem(f"Unknown live card '{name}'. Choose one of: {', '.join([*LIVE_CARDS, *CAMERAS])}")
+    elif not LIVE_TOPICS:
         raise Problem("Live cards need LIVE_TOPICS (and MQTT_HOST) in the hub's settings")
+    else:
+        kind = LiveStream
     seconds = min(int(seconds or LIVE_MAX), LIVE_MAX)
     with streams_lock:
         stream = streams.get(name)
         if not stream:
-            stream = streams[name] = LiveStream(name, seconds)
+            stream = streams[name] = kind(name, seconds)
             stream.start()
     if not stream.ready():
         stop_live(stream)
@@ -1357,6 +1414,11 @@ def stop_live(stream):
 
 
 def live_join(stream, names):
+    for other in list(streams.values()):  # a TV shows one stream: stopping the old one must not send it Home
+        if other is not stream and other.tvs & set(names):
+            other.tvs -= set(names)
+            if not other.tvs:
+                stop_live(other)
     for name in names:
         stream.tvs.add(name)
         stream.joined[name] = time.time()
@@ -1394,7 +1456,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_live(self, rest):
         match = re.fullmatch(r"([a-z0-9_-]+)/(index\.m3u8|seg\d+\.ts)", rest)
-        if not match or match[1] not in LIVE_CARDS:
+        if not match or match[1] not in [*LIVE_CARDS, *CAMERAS]:
             return self.reply(404, {"error": "not found"})
         playlist = match[2].endswith(".m3u8")
         self.send_file(LIVE_DIR / match[1] / match[2],

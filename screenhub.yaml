@@ -84,6 +84,16 @@ spec:
             # minute (for example https://router.project-osrm.org, a public demo, or your own OSRM).
             - name: ROUTE_URL
               value: ""
+            # The garage camera as a live stream (`{"live": "garage"}`). The login is the camera's own
+            # account, in a Secret made by hand (see README). Without it the pod starts and the stream is off.
+            - name: GARAGE_CAMERA
+              value: rtsp://10.10.101.164:554/stream1
+            - name: GARAGE_CAMERA_USER
+              valueFrom:
+                secretKeyRef: {name: garage-camera, key: username, optional: true}
+            - name: GARAGE_CAMERA_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: garage-camera, key: password, optional: true}
             - name: LIVE_SIZE
               value: 1280x720
             - name: LIVE_MAX_MINUTES
