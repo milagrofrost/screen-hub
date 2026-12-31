@@ -50,6 +50,20 @@ views:
           perform_action: script.screen_hub_picture
           data: {}
       - type: button
+        name: Garage cam
+        icon: mdi:cctv
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_garage_start
+          data: {}
+      - type: button
+        name: Cam off
+        icon: mdi:cctv-off
+        tap_action:
+          action: perform-action
+          perform_action: script.screen_hub_garage_stop
+          data: {}
+      - type: button
         name: Bus map
         icon: mdi:bus-clock
         tap_action:

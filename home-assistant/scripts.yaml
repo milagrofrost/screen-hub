@@ -38,6 +38,26 @@ screen_hub_picture:
       seconds: 300
       tv: '{{ tv | default(states(''input_select.screen_hub_tv'')) }}'
       content: '{{ prompt | default(states(''input_text.screen_hub_content'')) }}'
+screen_hub_garage_start:
+  alias: Screen Hub garage camera
+  description: Show the garage camera full screen on the TVs.
+  fields:
+    tv:
+      description: tcl65, tcl55 or all (default is the dropdown)
+  sequence:
+  - action: rest_command.screen_hub_show
+    data:
+      tv: '{{ tv | default(states(''input_select.screen_hub_tv'')) }}'
+      kind: live
+      content: garage
+      seconds: 2400
+screen_hub_garage_stop:
+  alias: Screen Hub garage camera stop
+  description: Stop the garage camera and send the TVs that showed it home.
+  sequence:
+  - action: rest_command.screen_hub_live_stop
+    data:
+      live: garage
 screen_hub_bus_start:
   alias: Screen Hub bus map
   description: Start the live school bus card on the TVs (one stream, updates itself).
